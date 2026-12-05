@@ -1,12 +1,16 @@
-# Biblios 0.7.2 release preparation
+# Biblios 0.7.3 release preparation
 
-Version 0.7.2 is the next experimental release at the existing [GitHub repository](https://github.com/wolfmcnally/biblios), a patch release after the published experimental 0.7.1. As directed by the operator on 2026-11-24, it moves the Palace dependency to the published v0.8.2, whose Bedrock embedding selector accepts the US geographic inference profile and uses it when the model is omitted. It changes no Biblios code, interface, CLI command or storage format; existing shelves keep their recorded embedding. Publication follows artifact installation checks and the final exact-tree gate. This preparation record does not itself claim publication.
+Biblios 0.7.3 adopts the published Drawbridge v0.4.0 converter. The package and lock select the same public tag. Existing shelves, embedding identities and the Biblios API keep their 0.7.2 formats and behavior.
 
 ## Intended artifacts
 
-The version tag is `v0.7.2`; there is no `v0.4.0` tag. The attached package artifacts are `biblios-0.7.2-py3-none-any.whl`, `biblios-0.7.2.tar.gz` and their SHA-256 checksums. No PyPI upload, hosted documentation, model weights, OCR executable, private configuration or user corpus is included. The wheel and source distribution carry the same declared dependencies. Published substrate releases are selected by tag; the lockfile retains their exact resolved commits. A tag alone does not establish that an upstream release was published.
+The version tag is `v0.7.3`. The attached package artifacts are `biblios-0.7.3-py3-none-any.whl`, `biblios-0.7.3.tar.gz` and their SHA-256 checksums. No PyPI upload, hosted documentation, model weights, OCR executable, private configuration or user corpus is included. The wheel and source distribution carry the same declared dependencies. Published substrate releases are selected by tag; the lockfile retains their exact resolved commits. A tag alone does not establish that an upstream release was published.
 
 Python support remains 3.12 and 3.13; the managed checkout runtime is Python 3.12. Git and uv fetch public prerequisites. macOS and Linux have development qualification; Windows is unqualified. See [installation](project/README.md) and [update/uninstall guidance](project/RELEASE.md).
+
+## Changes in 0.7.3
+
+Drawbridge v0.4.0 resolves to `28999d997d46043b699d14f9ceb2f9cf1f2cbc91`. Its PDF conversion API accepts a caller’s explicit grant for selected pages. Installing Biblios alone grants no model access. The other substrate pins keep their previous identities. [Upstream release](https://github.com/wolfmcnally/drawbridge/releases/tag/v0.4.0)
 
 ## Changes in 0.7.2
 
