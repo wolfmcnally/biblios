@@ -8,7 +8,7 @@ import pytest
 
 from biblios import BibliosError, UndeclaredEmbedderError
 from biblios.testing import HashEmbedder, OverlapReranker
-from tests.support import GUIDE, NOTES, TIDE, make_shelf
+from tests.support import GUIDE, NOTES, TIDE, legacy_remove, make_shelf
 
 
 def test_hits_carry_the_citation_and_read_follows_it_to_a_page(tmp_path: Path) -> None:
@@ -44,7 +44,7 @@ def test_hits_carry_the_citation_and_read_follows_it_to_a_page(tmp_path: Path) -
 
         # A chunk whose entry is no longer live is refused, never returned: simulate the
         # index lagging behind the namespace by deleting the entry without its rows.
-        shelf._mutate("delete-entry", {"entry_id": tide.entry_id}, operation_id=None)
+        legacy_remove(shelf, "tide.txt")
         lagging = shelf.search("spring tides new moon", embedder=embedder, rerank=False)
         assert tide.entry_id in {w.entry_id for w in lagging.withheld}
         assert all(h.entry_id != tide.entry_id for h in lagging.hits)

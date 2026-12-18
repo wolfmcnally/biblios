@@ -14,6 +14,7 @@ from biblios.acceleration import (
     VectorRoute,
 )
 from biblios.binding import ShelfBinding, bind_shelf, open_bound_shelf
+from biblios.cleanup import CleanupStatus
 from biblios.config import Settings, load_settings
 from biblios.consumer import BoundShelf, BoundStack, open_bound_stack
 from biblios.control import CallControl, ConsumerError, Observation, ShelfView
@@ -212,6 +213,7 @@ __all__ = [
     "Stack",
     "StackResult",
     "Mutation",
+    "CleanupStatus",
     "Page",
     "SealRecord",
     "SealedShelfError",

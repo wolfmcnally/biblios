@@ -57,6 +57,7 @@ from palace.index.embedder import Embedder
 from palace.rerank import Reranker
 from palace.settings import initialize_store
 
+from biblios import cleanup
 from biblios.config import Settings
 from biblios.entries import DIRECTORY_METADATA, Entry, EntryMetadata, path_of, view
 from biblios.errors import (
@@ -108,7 +109,7 @@ class ShelfManifest:
     schema: str = SHELF_SCHEMA
 
     def __post_init__(self) -> None:
-        if self.schema != SHELF_SCHEMA:
+        if self.schema not in (SHELF_SCHEMA, cleanup.MANAGED_SCHEMA):
             raise ValueError(f"unsupported shelf schema: {self.schema!r}")
         if not self.shelf_id:
             raise ValueError("a shelf needs a non-empty shelf id")
@@ -147,8 +148,9 @@ class Mutation:
 
     ``entry_id`` is the entry the operation was about: the created entry, the renamed or
     moved or replaced entry, the root of a copy, or the removed entry. A retry carrying
-    the same operation id and the same request returns the same record with ``replayed``
-    set; ``operation_id`` here is Castle's, derived from the caller's id and the request.
+    the same operation id and the same request returns a replay. A retired request
+    retains its original revisions with empty identifiers. ``operation_id`` here
+    is Castle's, derived from the caller's id and the request.
     The current tree is read separately with ``stat`` or ``resolve``.
     """
 
@@ -159,6 +161,11 @@ class Mutation:
     revision_before: int
     revision_after: int
     replayed: bool
+
+    @property
+    def redacted(self) -> bool:
+        """An excised request replays its revision receipt without entry identifiers."""
+        return self.replayed and not self.entry_id
 
 
 def _mutation(result: MutationResult, args: dict[str, Any], *, replayed: bool) -> Mutation:
@@ -224,6 +231,9 @@ class Shelf:
         self._layout = layout
         self._owns_handle = owns_handle
         self._closed = False
+        self._mutex = handle.mutex  # Stable even when a cutover installs a new handle.
+        self._cleanup_timer: threading.Timer | None = None
+        self._searches = 0
         # Held by a running reconcile step for its whole run and by a seal for its whole
         # transition, so neither can start while the other is writing derived state.
         self._step_lock = threading.Lock()
@@ -274,9 +284,13 @@ class Shelf:
             raise SealedShelfError("this shelf handle is read-only")
 
     def close(self) -> None:
-        if self._owns_handle:
-            self._handle.close()
-        self._closed = True
+        with self._mutex:
+            if self._cleanup_timer is not None:
+                self._cleanup_timer.cancel()
+                self._cleanup_timer = None
+            if self._owns_handle:
+                self._handle.close()
+            self._closed = True
 
     def _ensure_open(self) -> None:
         if self._closed:
@@ -298,7 +312,7 @@ class Shelf:
         self._ensure_open()
         # Castle holds this re-entrant lock for the whole of a mutation, so a reader in
         # another thread sees only committed entry sets, never the vacated rows inside one.
-        with self._handle.mutex:
+        with self._mutex:
             for attempt in range(3):
                 probe = self._read("probe", {})
                 try:
@@ -382,9 +396,10 @@ class Shelf:
     def _read_result(
         self, kind: str, args: dict[str, Any], at_revision: int | None = None
     ) -> ReadResult:
-        self._ensure_open()
-        request = ReadRequest(self._namespace_id, self._cas, at_revision, kind, args)
-        return read_namespace(self._handle, request)
+        with self._mutex:
+            self._ensure_open()
+            request = ReadRequest(self._namespace_id, self._cas, at_revision, kind, args)
+            return read_namespace(self._handle, request)
 
     def _request_id(self, operation_id: str | None, operation: str, **request: Any) -> str:
         """The Castle operation id for one public request.
@@ -407,6 +422,10 @@ class Shelf:
         return str(uuid.UUID(bytes=bytes(digest)))
 
     def _replay(self, request_id: str) -> Mutation | None:
+        with self._mutex:
+            return self._replay_locked(request_id)
+
+    def _replay_locked(self, request_id: str) -> Mutation | None:
         """Answer a retry through public interfaces only, before any admission work.
 
         A request this release recorded is re-issued verbatim, so Castle's fingerprint
@@ -424,6 +443,11 @@ class Shelf:
 
         self._refuse_if_sealed()
         status = namespace_operation_target(self._handle, request_id)
+        if status.state == "retired":
+            result = cleanup.replay(self, request_id)
+            return Mutation(
+                request_id, result.kind, "", (), result.revision_before, result.revision_after, True
+            )
         if status.state != "committed" or status.result is None:
             return None
         volatile = VolatileStore(self.palace_store)
@@ -435,7 +459,7 @@ class Shelf:
             recorded = json.loads(stored)
             request = MutationRequest(
                 recorded["namespace_id"],
-                self._cas,
+                status.result.cas_binding,
                 recorded["expected_revision"],
                 request_id,
                 recorded["kind"],
@@ -470,7 +494,7 @@ class Shelf:
         # The revision is read and the mutation executed under the handle's re-entrant lock,
         # so a step recording a conversion in another thread cannot slip between the two
         # and turn a valid curation call into a spurious revision conflict.
-        with self._handle.mutex:
+        with self._mutex:
             self._refuse_if_sealed()
             revision = self._read("info", {}).revision
             request = MutationRequest(
@@ -479,7 +503,10 @@ class Shelf:
             from biblios.curation import creation_intents
             from biblios.derived import VolatileStore
 
-            needs_live = kind in ("duplicate", "delete-entry", "delete-subtree")
+            if kind in ("delete-entry", "delete-subtree"):
+                return _mutation(cleanup.remove(self, request), args, replayed=False)
+            cleanup.queue(self, request)
+            needs_live = kind == "duplicate"
             intents = creation_intents(kind, args, self._live() if needs_live else {})
 
             # The exact request is recorded inside this mutex hold before Castle is
@@ -503,14 +530,10 @@ class Shelf:
                 volatile.record_intents(request.operation_id, revision, list(intents))
             try:
                 result = execute_namespace(self._handle, request, content or {})
-            except BaseException:
+                if intents:
+                    volatile.grant(request.operation_id, result)
+            finally:
                 volatile.close()
-                raise
-        try:
-            if intents:
-                volatile.grant(request.operation_id, result)
-        finally:
-            volatile.close()
         return _mutation(result, args, replayed=False)
 
     def _record(self, path: str) -> EntryRecord:
@@ -705,11 +728,10 @@ class Shelf:
         )
 
     def remove(self, path: str, *, operation_id: str | None = None) -> Mutation:
-        """Logical deletion: the entry leaves the tree; the bytes stay in Castle.
+        """Permanently remove this entry, its selected history and last-owned data.
 
-        The call returns when the namespace commits. The mirror and the index rows are
-        derived state and leave at the next reconcile, which drops what no live entry
-        names; until then a search refuses the dead entry's hits.
+        Back up wanted data independently before calling. A conflict with an active
+        reader, writer or historical member refuses instead of expanding the selection.
         """
         request_id = self._request_id(operation_id, "remove", path=_split(path))
         replayed = self._replay(request_id)
@@ -722,7 +744,7 @@ class Shelf:
     # ---- reads -----------------------------------------------------------------------
 
     def ls(self, path: str = "") -> list[Entry]:
-        with self._handle.mutex:
+        with self._mutex:
             record = self._record(path)
             if record.kind != "directory":
                 raise BibliosError(f"not a directory: {path!r}")
@@ -731,7 +753,7 @@ class Shelf:
         return [view(child, {**chain, child.entry_id: child}, self._root_id) for child in children]
 
     def stat(self, path: str) -> Entry:
-        with self._handle.mutex:
+        with self._mutex:
             record = self._record(path)
             return view(record, self._chain(record), self._root_id)
 
@@ -744,7 +766,7 @@ class Shelf:
     def set_tags(
         self, path: str, tags: Sequence[str], dates: dict[str, str] | None = None
     ) -> Entry:
-        with self._handle.mutex:
+        with self._mutex:
             self._refuse_if_sealed()
             record = self._record(path)
             if record.kind != "file":
@@ -760,7 +782,7 @@ class Shelf:
 
     def resolve(self, entry_id: str) -> Entry:
         """A citation's entry id back to its current path; refuses a non-live entry."""
-        with self._handle.mutex:
+        with self._mutex:
             record = self._entry(entry_id)
             if record is None or entry_id == self._root_id:
                 raise BibliosError(f"no live entry {entry_id}")
@@ -774,11 +796,19 @@ class Shelf:
                 yield view(record, live, self._root_id)
 
     def path_of(self, entry_id: str) -> str:
-        with self._handle.mutex:
+        with self._mutex:
             record = self._entry(entry_id)
             if record is None:
                 raise BibliosError(f"no live entry {entry_id}")
             return path_of(entry_id, self._chain(record), self._root_id)
+
+    def cleanup_status(self) -> cleanup.CleanupStatus:
+        """Inspect pending disposal, preserved references and the last failure."""
+        return cleanup.status(self)
+
+    def drain_cleanup(self) -> cleanup.CleanupStatus:
+        """Complete pending file reclamation under exclusive local ownership."""
+        return cleanup.drain(self)
 
     def index_status(self) -> IndexStatus:
         from biblios.progress import index_status
@@ -789,7 +819,7 @@ class Shelf:
 
     def _snapshot(self) -> tuple[SnapshotRecord, int]:
         """Take a Castle namespace snapshot; the record and the revision it produced."""
-        with self._handle.mutex:
+        with self._mutex:
             self._refuse_if_sealed()
             request = MutationRequest(
                 self._namespace_id,
@@ -947,12 +977,14 @@ class Shelf:
     def read(self, entry_id: str, *, page: int | None = None) -> Page:
         from biblios.search import read
 
-        return read(self, entry_id, page=page)
+        with self._mutex:
+            return read(self, entry_id, page=page)
 
     def download(self, entry_id: str) -> bytes:
         from biblios.search import download
 
-        return download(self, entry_id)
+        with self._mutex:
+            return download(self, entry_id)
 
 
 def require_identity(shelf: Shelf) -> None:
@@ -979,7 +1011,9 @@ def require_identity(shelf: Shelf) -> None:
 def _session(root: Path, *, create: bool, read_only: bool = False) -> LocalSession:
     return LocalSession(
         root / NAMESPACE_DIR,
-        root / CASTLE_DIR,
+        root / CASTLE_DIR
+        if create
+        else cleanup.active_root(root, ShelfManifest.read(root / MANIFEST_NAME)),
         root / NAMESPACE_LOCK,
         create_domain_lock=create,
         read_only=read_only,
@@ -1027,7 +1061,7 @@ def _open_existing(opener: Callable[..., NamespaceHandle], root: Path, session) 
     :class:`NamespaceFormatError` naming the operator's explicit migration. Nothing here
     migrates or alters the store."""
     try:
-        return opener(root / NAMESPACE_DIR, root / CASTLE_DIR, session)
+        return opener(root / NAMESPACE_DIR, session.cas_root, session)
     except NamespaceError as error:
         if error.code == "namespace-format-unsupported":
             raise NamespaceFormatError(root / NAMESPACE_DIR) from error
@@ -1046,6 +1080,8 @@ def open_shelf(root: Path) -> Shelf:
     root = Path(root).resolve()
     for _attempt in range(3):
         manifest = ShelfManifest.read(root / MANIFEST_NAME)
+        if manifest.schema == cleanup.MANAGED_SCHEMA:
+            cleanup.recover(root, manifest)
         if manifest.mode == "sealed":
             if not (root / SEAL_NAME).is_file():
                 raise BibliosError(
@@ -1059,10 +1095,10 @@ def open_shelf(root: Path) -> Shelf:
             handle = _open_existing(open_namespace, root, _session(root, create=False))
         try:
             current = ShelfManifest.read(root / MANIFEST_NAME)
-            if current.mode == manifest.mode and (
-                current.mode != "sealed" or (root / SEAL_NAME).is_file()
-            ):
-                return Shelf(root, current, handle)
+            if current == manifest and (current.mode != "sealed" or (root / SEAL_NAME).is_file()):
+                shelf = Shelf(root, current, handle)
+                cleanup.resume(shelf)
+                return shelf
         except BaseException:
             # The handle holds Castle's lock and nothing else can close it: a refused
             # open must not leave it behind.

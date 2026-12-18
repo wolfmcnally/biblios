@@ -19,6 +19,7 @@ from __future__ import annotations
 import sqlite3
 import sys
 import threading
+import weakref
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from contextlib import closing, contextmanager
 from contextvars import ContextVar
@@ -149,6 +150,18 @@ def _key(store: Path) -> Path:
     return Path(store).expanduser().resolve()
 
 
+_instances: weakref.WeakSet[VectorAcceleration] = weakref.WeakSet()
+_registry_lock = threading.Lock()
+
+
+def evict_store(store: Path) -> None:
+    """Unpublish every resident copy, including caches held by earlier callers."""
+    with _registry_lock:
+        live = list(_instances)
+    for item in live:
+        item._cache.evict(store)
+
+
 class VectorAcceleration:
     """One process-wide, budgeted, exact vector cache for bound shelves.
 
@@ -185,6 +198,8 @@ class VectorAcceleration:
             max_concurrent_loads=max_concurrent_loads,
             max_waiting_loads=max_waiting_loads,
         )
+        with _registry_lock:
+            _instances.add(self)
 
     @contextmanager
     def _admitting(self, views: Mapping[Path, ShelfView]) -> Iterator[VectorCache]:

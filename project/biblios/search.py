@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import ExitStack
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -11,8 +12,11 @@ from drawbridge.mirror import page_sections, sections
 from palace import search as palace_search
 from palace.index.embedder import Embedder
 from palace.index.embedder_config import embedder_config_path
+from palace.index.pacing import check_scope
 from palace.rerank import Reranker, RerankStatus
 
+from biblios.binding import local_backend
+from biblios.control import CallControl, controlled
 from biblios.entries import Entry
 from biblios.errors import BibliosError, UndeclaredEmbedderError
 from biblios.progress import index_status
@@ -135,11 +139,13 @@ def search(
     strict: bool = False,
     _vector_cache: VectorCache | None = None,
     _distinct: DistinctSources | None = None,
+    _control: CallControl | None = None,
 ) -> SearchResult:
     """``_vector_cache`` and ``_distinct`` are internal to the bound seam
     (:meth:`biblios.consumer.BoundShelf.search` passes its admitted acceleration and its
     fenced distinct request)."""
     store = shelf.palace_store
+    local_backend(store)
     if not embedder_config_path(store).exists():
         raise UndeclaredEmbedderError(f"no embedder selector declared at {store}")
     status = index_status(shelf)
@@ -174,24 +180,21 @@ def search(
         injected_reranker=reranker is not None,
         evidence=True,
     )
-    if _distinct is not None:
-        return _search_distinct(shelf, prepared, reranker, _vector_cache, _distinct, limit, status)
-    ranked = palace_search.execute_prepared_search(
-        prepared, reranker=reranker, vector_cache=_vector_cache
+    ranked, hits, checks, report = _execute(
+        [shelf],
+        prepared,
+        palace_search.execute_prepared_search,
+        lambda hit: (shelf, hit, hit.chunk_id),
+        reranker,
+        _vector_cache,
+        _distinct,
+        limit,
+        _control,
     )
-    status = ranked.status
-    evidence = ranked.evidence or ()
-    served = _ServingCheck(shelf)
-    try:
-        results = [
-            served.hit(hit, status, evidence[index] if index < len(evidence) else None)
-            for index, hit in enumerate(ranked.hits)
-        ]
-    finally:
-        served.close()
+    served = checks[shelf.shelf_id]
     return SearchResult(
-        hits=tuple(hit for hit in results if hit is not None),
-        rerank_status=status,
+        hits=hits,
+        rerank_status=ranked.status,
         withheld=served.withheld(),
         stages=served.stages(),
         revision=revision,
@@ -199,45 +202,104 @@ def search(
         indexing=indexing,
         observations=served.observations(),
         vector_routes=_routes(ranked.vector_cache, lambda _store: shelf.shelf_id),
+        distinct=report,
     )
 
 
-def _distinct_report(outcome, returned: int, limit: int):
+def _distinct_report(outcome, returned: int, limit: int, refused: int = 0):
     from biblios.distinct import report
 
-    return report(outcome, returned, limit)
+    return report(outcome, returned, limit, refused)
 
 
-def _search_distinct(shelf, prepared, reranker, vector_cache, distinct, limit, status):
-    """One result per source: Palace walks its ranked pool through Biblios's key."""
-    from palace.prepared import DistinctResults
+class _RerankerFence:
+    """The last check before entering an injected scorer, after caller controls."""
 
+    def __init__(self, provider: Reranker, control: CallControl | None) -> None:
+        self.provider, self.control = provider, control
+
+    def score(self, query, texts):
+        def send():
+            check_scope()
+            return self.provider.score(query, texts)
+
+        return send() if self.control is None else controlled(send, self.control, "search")
+
+    def probe(self) -> None:
+        if self.control is None:
+            self.provider.probe()
+        else:
+            controlled(self.provider.probe, self.control, "search")
+
+    def close(self) -> None:
+        pass  # Injected providers remain caller-owned.
+
+
+def _execute(members, prepared, execute, locate, reranker, vector_cache, distinct, limit, control):
+    """Admit before disclosure, then judge the returned hits on fresh authority."""
+    from palace.index import call_scope
+    from palace.prepared import CandidatePolicy, DistinctResults
+
+    from biblios.cleanup import searching
     from biblios.distinct import _Selection
 
-    selection = _Selection(distinct, lambda hit: (shelf, hit, hit.chunk_id))
-    try:
-        ranked = palace_search.execute_prepared_search(
-            prepared,
-            reranker=reranker,
-            vector_cache=vector_cache,
-            distinct=DistinctResults(selection.key, limit),
-        )
-        answered = selection.assemble(ranked.hits, ranked.status)
-        served = selection.check(shelf)
-        return SearchResult(
-            hits=tuple(answered),
-            rerank_status=ranked.status,
-            withheld=served.withheld(),
-            stages=served.stages(),
-            revision=status.revision,
-            searchable_revision=status.searchable_revision,
-            indexing=status.lagging,
-            observations=served.observations(),
-            vector_routes=_routes(ranked.vector_cache, lambda _store: shelf.shelf_id),
-            distinct=_distinct_report(ranked.distinct, len(answered), limit),
-        )
-    finally:
-        selection.close()
+    checks = {}
+    stores = {}
+    with ExitStack() as stack:
+        for member in members:
+            stack.enter_context(searching(member, control))
+            check = _ServingCheck(member)
+            stack.callback(check.close)
+            checks[member.shelf_id] = check
+            stores[member.palace_store.resolve()] = check
+
+        refused = 0
+
+        def allow(evidence):
+            nonlocal refused
+            if control is not None:
+                control.check("search")
+            check = stores[evidence.store.resolve()]
+            if check.admit(evidence):
+                return True
+            refused += 1
+            return False
+
+        def unverified(store, path, status):
+            nonlocal refused
+            if control is not None:
+                control.check("search")
+            refused += 1
+            if path:
+                stores[store.resolve()].damaged(Path(path).stem, status)
+
+        def stale():
+            return any(check.stale() for check in checks.values())
+
+        selection = _Selection(distinct, locate, checks) if distinct is not None else None
+        with call_scope(cancelled=stale):
+            ranked = execute(
+                prepared,
+                reranker=None if reranker is None else _RerankerFence(reranker, control),
+                vector_cache=vector_cache,
+                distinct=None if selection is None else DistinctResults(selection.key, limit),
+                candidate_policy=CandidatePolicy(allow, on_unverified=unverified),
+            )
+        if selection is not None:
+            hits = selection.assemble(ranked.hits, ranked.status)
+            report = _distinct_report(ranked.distinct, len(hits), limit, refused)
+        else:
+            hits = []
+            report = None
+            evidence = ranked.evidence or ()
+            for index, item in enumerate(ranked.hits):
+                shelf, raw, _ = locate(item)
+                hit = checks[shelf.shelf_id].hit(
+                    raw, ranked.status, evidence[index] if index < len(evidence) else None
+                )
+                if hit is not None:
+                    hits.append(hit)
+        return ranked, tuple(hits), checks, report
 
 
 def _routes(outcomes, shelf_of):
@@ -314,8 +376,8 @@ def _evidence_refusal(evidence, entry_id: str, chunk_id: str, row) -> str | None
 class _ServingCheck:
     """The interim per-hit check, in order, per query (plan decision 10).
 
-    Per entry, once per call: (1) liveness and path from one validated Castle read of the
-    entry and its parent chain (bounded by the hits, never by the shelf); (2) the
+    Before scoring and again at assembly, verify (1) liveness and path from one validated
+    Castle read of the entry and its parent chain (bounded by the hits, never by the shelf); (2) the
     entry's accepted record with an even ``served_seq``; (3) the accepted stage's exact
     canonical bytes hashing to the record's stage digest, naming this entry, its source
     and its mirror digest, and signing a membership root (a ``biblios.stage/1`` stage
@@ -331,7 +393,7 @@ class _ServingCheck:
     to the row's vector hash; (6) ``served_seq`` re-read unchanged. Any failure withholds
     that entry's hits, reported with its category. Unverified: heading, scores and
     snippet. Residuals: a chunk omitted from the results and tampering with the keyword
-    index alone are not detected per query, and reranking runs before this check.
+    index alone are not detected per query.
 
     Granularity: a failure of steps 1-3 (including ``mirror-changed``) withholds every hit
     of the entry; a failure of steps 4-6 withholds only that hit, so the entry's other
@@ -345,6 +407,8 @@ class _ServingCheck:
 
         self.shelf = shelf
         self.store = read_derived(shelf.palace_store)
+        self._candidates: dict[str, tuple | str] = {}
+        self._approved: dict[str, tuple] = {}
         self._verified: dict[str, tuple | str] = {}
         self._withheld: dict[str, list] = {}
         self._served: dict[str, ServedStage] = {}
@@ -383,7 +447,7 @@ class _ServingCheck:
 
         # One validated read of the hit's entry and its parent chain: bounded by the
         # hits, never by the shelf.
-        with self.shelf._handle.mutex:
+        with self.shelf._mutex:
             record = self.shelf._entry(entry_id)
             if record is None or record.kind != "file":
                 return None
@@ -532,28 +596,69 @@ class _ServingCheck:
             return None
         return hit if entry.path == hit.path else replace(hit, path=entry.path)
 
-    def hit(self, hit, status: RerankStatus, evidence) -> Hit | None:
-        entry_id = Path(hit.path).stem
-        if entry_id not in self._verified:
-            self._verified[entry_id] = self._verify(entry_id)
-        verified = self._verified[entry_id]
+    def damaged(self, entry_id: str, status: str) -> None:
+        """Preserve a repair observation without granting access to the payload."""
+        if entry_id not in self._candidates:
+            self._candidates[entry_id] = self._verify(entry_id)
+        verified = self._candidates[entry_id]
+        self._withhold(
+            entry_id,
+            verified
+            if isinstance(verified, str)
+            else _EVIDENCE_STATUS.get(status, "evidence-missing"),
+        )
+
+    def admit(self, evidence) -> bool:
+        if not evidence.path:
+            return False
+        entry_id = Path(evidence.path).stem
+        result = self._authorize(entry_id, evidence.chunk_id, evidence, self._candidates)
+        if result is None:
+            return False
+        entry, stage, _ = result
+        self._approved[entry_id] = (entry.cas_id, stage.stage_sha256)
+        return True
+
+    def stale(self) -> bool:
+        """A retry would send the whole original batch. Any changed input vetoes it."""
+        for entry_id, expected in self._approved.items():
+            verified = self._verify(entry_id)
+            if isinstance(verified, str):
+                return True
+            entry, _record, stage = verified
+            if (entry.cas_id, stage.stage_sha256) != expected:
+                return True
+        return False
+
+    def _authorize(self, entry_id: str, chunk_id: str, evidence, cache) -> tuple | None:
+        if entry_id not in cache:
+            cache[entry_id] = self._verify(entry_id)
+        verified = cache[entry_id]
         if isinstance(verified, str):
             self._withhold(entry_id, verified)
             return None
         entry, record, stage = verified
-        row = self._row(entry_id, hit.chunk_id, stage)
+        row = self._row(entry_id, chunk_id, stage)
         if isinstance(row, str):
             self._withhold(entry_id, row)
             return None
-        refused = _evidence_refusal(evidence, entry_id, hit.chunk_id, row)
+        refused = _evidence_refusal(evidence, entry_id, chunk_id, row)
         if refused is not None:
             self._withhold(entry_id, refused)
             return None
-        body = evidence.body
         again = self.store.record(entry_id)
         if again is None or again.served_seq != record.served_seq:
             self._withhold(entry_id, "commit-during-read")
             return None
+        return entry, stage, row
+
+    def hit(self, hit, status: RerankStatus, evidence) -> Hit | None:
+        entry_id = Path(hit.path).stem
+        authorized = self._authorize(entry_id, hit.chunk_id, evidence, self._verified)
+        if authorized is None:
+            return None
+        entry, stage, row = authorized
+        body = evidence.body
         self._served.setdefault(
             entry_id,
             ServedStage(

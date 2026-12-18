@@ -1,4 +1,154 @@
 {
+  "pytest:project/tests/test_acceleration.py::test_accelerated_search_matches_exact_search_through_every_writer[single]": {
+    "command": "./bin/test -n 0 'project/tests/test_acceleration.py::test_accelerated_search_matches_exact_search_through_every_writer[single]' -q",
+    "defect": "Lose the accelerated leg when reporting an exact answer to a caller.",
+    "expect": "accelerated search differed from exact search",
+    "plant": {
+      "path": "project/biblios/acceleration.py",
+      "replace": "            cached_legs=outcome.cached_legs,",
+      "with": "            cached_legs=0,"
+    }
+  },
+  "pytest:project/tests/test_acceleration.py::test_accelerated_search_matches_exact_search_through_every_writer[stack]": {
+    "command": "./bin/test -n 0 'project/tests/test_acceleration.py::test_accelerated_search_matches_exact_search_through_every_writer[stack]' -q",
+    "defect": "Lose the accelerated leg when reporting an exact answer to a caller.",
+    "expect": "accelerated search differed from exact search",
+    "plant": {
+      "path": "project/biblios/acceleration.py",
+      "replace": "            cached_legs=outcome.cached_legs,",
+      "with": "            cached_legs=0,"
+    }
+  },
+  "pytest:project/tests/test_acceleration.py::test_an_excised_shelf_can_be_evicted_through_its_retired_binding": {
+    "command": "./bin/test -n 0 'project/tests/test_acceleration.py::test_an_excised_shelf_can_be_evicted_through_its_retired_binding' -q",
+    "defect": "Omit automatic eviction when a store changes epoch.",
+    "expect": "excision left resident vectors",
+    "plant": {
+      "path": "project/biblios/acceleration.py",
+      "replace": "        item._cache.evict(store)",
+      "with": "        pass"
+    }
+  },
+  "pytest:project/tests/test_cleanup.py::test_embedding_stops_between_slices_and_before_a_physical_retry": {
+    "command": "./bin/test -n 0 'project/tests/test_cleanup.py::test_embedding_stops_between_slices_and_before_a_physical_retry' -q",
+    "defect": "Detach a physical embedding retry from the source currentness check.",
+    "expect": "a retired embedding batch was sent or published",
+    "plant": {
+      "path": "project/biblios/core.py",
+      "replace": "        with call_scope(cancelled=stale):",
+      "with": "        with call_scope():"
+    }
+  },
+  "pytest:project/tests/test_cleanup.py::test_history_of_an_independent_writer_survives_a_shared_edit": {
+    "command": "./bin/test -n 0 'project/tests/test_cleanup.py::test_history_of_an_independent_writer_survives_a_shared_edit' -q",
+    "defect": "Ignore a committed historical write by another entry when its current bytes no longer match.",
+    "expect": "cleanup erased an independent historical owner",
+    "plant": {
+      "path": "project/biblios/cleanup.py",
+      "replace": "            protected.add(dep.cas_id)",
+      "with": "            pass"
+    }
+  },
+  "pytest:project/tests/test_cleanup.py::test_interrupted_first_excision_blocks_directory_until_explicit_recovery": {
+    "command": "./bin/test -n 0 'project/tests/test_cleanup.py::test_interrupted_first_excision_blocks_directory_until_explicit_recovery' -q",
+    "defect": "Trust the ledger's new active store before the explicit owner's remaining cleanup has completed.",
+    "expect": "directory served an incomplete cutover or lost the active successor",
+    "plant": {
+      "path": "project/biblios/cleanup.py",
+      "replace": "        validate_disposition(shelf.palace_store, shelf._cas.epoch_id)",
+      "with": "        pass"
+    }
+  },
+  "pytest:project/tests/test_cleanup.py::test_linked_index_refuses_before_cutover": {
+    "command": "./bin/test -n 0 'project/tests/test_cleanup.py::test_linked_index_refuses_before_cutover' -q",
+    "defect": "Admit a database with a second hard-linked path.",
+    "expect": "linked index admitted a destructive transition",
+    "plant": {
+      "path": "project/biblios/cleanup.py",
+      "replace": "not path.is_file() or path.stat().st_nlink != 1",
+      "with": "not path.is_file()"
+    }
+  },
+  "pytest:project/tests/test_cleanup.py::test_one_import_can_span_two_cleanup_batches": {
+    "command": "./bin/test -n 0 'project/tests/test_cleanup.py::test_one_import_can_span_two_cleanup_batches' -q",
+    "defect": "Apply a whole-snapshot drop during a cleanup of earlier imported versions.",
+    "expect": "one import stranded a retired version or discarded its sibling",
+    "plant": {
+      "path": "project/biblios/cleanup.py",
+      "replace": "        actions.append(SnapshotAction(snapshot.snapshot_id, \"replace\", remove).mapping())",
+      "with": "        actions.append(SnapshotAction(snapshot.snapshot_id, \"drop\").mapping())"
+    }
+  },
+  "pytest:project/tests/test_cleanup.py::test_only_current_text_reaches_a_union_rerank_and_its_retry": {
+    "command": "./bin/test -n 0 'project/tests/test_cleanup.py::test_only_current_text_reaches_a_union_rerank_and_its_retry' -q",
+    "defect": "Keep a union rerank retry authorized after one of the sent files changes.",
+    "expect": "superseded text survived the provider boundary",
+    "plant": {
+      "path": "project/biblios/search.py",
+      "replace": "            return any(check.stale() for check in checks.values())",
+      "with": "            return False"
+    }
+  },
+  "pytest:project/tests/test_cleanup.py::test_rejected_write_does_not_retain_the_old_contents": {
+    "command": "./bin/test -n 0 'project/tests/test_cleanup.py::test_rejected_write_does_not_retain_the_old_contents' -q",
+    "defect": "Allow a rejected write to retain a superseded version because its request mentions the prior content.",
+    "expect": "a rejected write kept superseded content readable",
+    "plant": {
+      "path": "project/biblios/cleanup.py",
+      "replace": "            hidden.add((dep.owner_id, dep.cas_id))\n            continue\n        covered = {",
+      "with": "            continue\n        covered = {"
+    }
+  },
+  "pytest:project/tests/test_cleanup.py::test_removal_erases_owned_files_and_sqlite_payloads": {
+    "command": "./bin/test -n 0 'project/tests/test_cleanup.py::test_removal_erases_owned_files_and_sqlite_payloads' -q",
+    "defect": "Treat a user's independent quotation of the removed entry ID as an owned mirror and discard it.",
+    "expect": "reopened shelf leaked a version or lost an independent hit",
+    "plant": {
+      "path": "project/biblios/history.py",
+      "replace": "        # Excision of a selected entry removes all its mirror bodies,",
+      "with": "        for candidate in binding.mirror_root.glob(\"*.md\"):\n            if entry_id.encode() in candidate.read_bytes():\n                candidate.unlink()\n        # Excision of a selected entry removes all its mirror bodies,"
+    }
+  },
+  "pytest:project/tests/test_cleanup.py::test_repeated_values_recover_across_batches_without_resurrection": {
+    "command": "./bin/test -n 0 'project/tests/test_cleanup.py::test_repeated_values_recover_across_batches_without_resurrection' -q",
+    "defect": "Settle all queued edits when recovering one bounded cleanup batch.",
+    "expect": "recovery lost the latest value or revived history",
+    "plant": {
+      "path": "project/biblios/cleanup.py",
+      "replace": "        db.executemany(\"DELETE FROM edits WHERE operation=?\", ((v,) for v in doc[\"finished\"]))",
+      "with": "        db.execute(\"DELETE FROM edits\")"
+    }
+  },
+  "pytest:project/tests/test_cleanup.py::test_snapshot_replacement_and_final_owner_bound_replay": {
+    "command": "./bin/test -n 0 'project/tests/test_cleanup.py::test_snapshot_replacement_and_final_owner_bound_replay' -q",
+    "defect": "Treat a different target as an exact retry of a retired deletion.",
+    "expect": "bound removal violated ownership or replay",
+    "plant": {
+      "path": "project/biblios/cleanup.py",
+      "replace": "    if request and _fingerprint(replace(request, expected_cas=original)) != fingerprint:",
+      "with": "    if False:"
+    }
+  },
+  "pytest:project/tests/test_cli.py::test_console_and_module_entrypoints[console]": {
+    "command": "./bin/test -n 0 'project/tests/test_cli.py::test_console_and_module_entrypoints[console]' -q",
+    "defect": "Rename the exposed drain operation without changing the implementation.",
+    "expect": "entrypoint operations",
+    "plant": {
+      "path": "project/biblios/cli.py",
+      "replace": "        \"drain-cleanup\": \"Permanently reclaim unneeded versions now\",",
+      "with": "        \"drain-obsolete\": \"Permanently reclaim unneeded versions now\","
+    }
+  },
+  "pytest:project/tests/test_cli.py::test_console_and_module_entrypoints[module]": {
+    "command": "./bin/test -n 0 'project/tests/test_cli.py::test_console_and_module_entrypoints[module]' -q",
+    "defect": "Rename the exposed drain operation without changing the implementation.",
+    "expect": "entrypoint operations",
+    "plant": {
+      "path": "project/biblios/cli.py",
+      "replace": "        \"drain-cleanup\": \"Permanently reclaim unneeded versions now\",",
+      "with": "        \"drain-obsolete\": \"Permanently reclaim unneeded versions now\","
+    }
+  },
   "pytest:project/tests/test_concurrency.py::test_outcomes_keep_entry_order_when_a_later_entry_settles_first": {
     "defect": "Count a refused caller intent as covered by full discovery.",
     "expect": "a refused entry was counted as covered",
@@ -15,6 +165,196 @@
       "path": "project/biblios/config.py",
       "replace": "    palace = load_palace_settings(paths, root=root)\n",
       "with": "    palace = load_palace_settings(paths[:1], root=root)\n"
+    }
+  },
+  "pytest:project/tests/test_consumer_history.py::test_retained_references_and_snapshot_keep_exact_old_bytes_after_deletion": {
+    "command": "./bin/test -n 0 'project/tests/test_consumer_history.py::test_retained_references_and_snapshot_keep_exact_old_bytes_after_deletion' -q",
+    "defect": "Return a placeholder instead of a byte-exact retained object.",
+    "expect": "retained reference lost exact",
+    "plant": {
+      "path": "project/biblios/history.py",
+      "replace": "        return payload\n",
+      "with": "        return b\"\"\n"
+    }
+  },
+  "pytest:project/tests/test_consumer_history.py::test_shared_deleted_snapshot_and_name_only_closure_is_explicit": {
+    "command": "./bin/test -n 0 'project/tests/test_consumer_history.py::test_shared_deleted_snapshot_and_name_only_closure_is_explicit' -q",
+    "defect": "Refuse to offer the caller the full shared closure even after every dependency is selected.",
+    "expect": "explicit shared/snapshot closure remained unresolved",
+    "plant": {
+      "path": "project/biblios/history.py",
+      "replace": "        if value.request is not None:",
+      "with": "        if value.request is not None and not value.entry_ids:"
+    }
+  },
+  "pytest:project/tests/test_consumer_responsiveness.py::test_a_source_change_during_the_provider_window_is_never_published_over[delete]": {
+    "command": "./bin/test -n 0 'project/tests/test_consumer_responsiveness.py::test_a_source_change_during_the_provider_window_is_never_published_over[delete]' -q",
+    "defect": "Misclassify the in-flight source loss and lose its stale-view result.",
+    "expect": "assert",
+    "plant": {
+      "path": "project/biblios/core.py",
+      "replace": "        raise ConsumerError(\"stale-view\", stage=\"index\")\n\n    def _serve(self, prepared:",
+      "with": "        raise ConsumerError(\"entry-missing\", stage=\"index\")\n\n    def _serve(self, prepared:"
+    }
+  },
+  "pytest:project/tests/test_consumer_search.py::test_a_hit_changed_during_the_query_is_answered_as_a_search_after_the_change[delete-embedding]": {
+    "command": "./bin/test -n 0 'project/tests/test_consumer_search.py::test_a_hit_changed_during_the_query_is_answered_as_a_search_after_the_change[delete-embedding]' -q",
+    "defect": "Report a logically deleted entry as merely awaiting conversion.",
+    "expect": "a hit changed during the query was not judged",
+    "plant": {
+      "path": "project/biblios/search.py",
+      "replace": "            return \"not-live\"",
+      "with": "            return \"not-accepted\""
+    }
+  },
+  "pytest:project/tests/test_consumer_search.py::test_a_hit_changed_during_the_query_is_answered_as_a_search_after_the_change[delete-reranking]": {
+    "command": "./bin/test -n 0 'project/tests/test_consumer_search.py::test_a_hit_changed_during_the_query_is_answered_as_a_search_after_the_change[delete-reranking]' -q",
+    "defect": "Report a logically deleted entry as merely awaiting conversion.",
+    "expect": "a hit changed during the query was not judged",
+    "plant": {
+      "path": "project/biblios/search.py",
+      "replace": "            return \"not-live\"",
+      "with": "            return \"not-accepted\""
+    }
+  },
+  "pytest:project/tests/test_core.py::test_a_lost_unconverted_or_removal_acceptance_is_re_presented_exactly[remove]": {
+    "command": "./bin/test -n 0 'project/tests/test_core.py::test_a_lost_unconverted_or_removal_acceptance_is_re_presented_exactly[remove]' -q",
+    "defect": "Misreport a committed removal whose owner has not acknowledged its acceptance.",
+    "expect": "assert",
+    "plant": {
+      "path": "project/biblios/core.py",
+      "replace": "                    \"acceptance-unacknowledged\",",
+      "with": "                    \"committed\","
+    }
+  },
+  "pytest:project/tests/test_core.py::test_castle_validation_and_admission_per_brought_current_entry_do_not_grow_with_n": {
+    "command": "./bin/test -n 0 'project/tests/test_core.py::test_castle_validation_and_admission_per_brought_current_entry_do_not_grow_with_n' -q",
+    "defect": "Enumerate the namespace before each point lookup for a search hit.",
+    "expect": "assert",
+    "plant": {
+      "path": "project/biblios/shelf.py",
+      "replace": "            return self._read(\"get-entry\", {\"entry_id\": entry_id})",
+      "with": "            self._live()\n            return self._read(\"get-entry\", {\"entry_id\": entry_id})"
+    }
+  },
+  "pytest:project/tests/test_core.py::test_copy_gets_one_first_mirror_and_removal_retires_only_with_its_grant": {
+    "command": "./bin/test -n 0 'project/tests/test_core.py::test_copy_gets_one_first_mirror_and_removal_retires_only_with_its_grant' -q",
+    "defect": "Leave an earlier writer's granted mirror in its live location.",
+    "expect": "assert",
+    "plant": {
+      "path": "project/biblios/core.py",
+      "replace": "                if prepared.action == \"remove\" and prepared.grant is not None:",
+      "with": "                if False:"
+    }
+  },
+  "pytest:project/tests/test_core.py::test_without_a_record_replay_is_exact_or_refuses_an_ambiguous_root": {
+    "command": "./bin/test -n 0 'project/tests/test_core.py::test_without_a_record_replay_is_exact_or_refuses_an_ambiguous_root' -q",
+    "defect": "Redact a retained logical subtree receipt as though the subtree had been permanently excised.",
+    "expect": "assert",
+    "plant": {
+      "path": "project/biblios/shelf.py",
+      "replace": "            entry_id=status.primary_entry_id,",
+      "with": "            entry_id=\"\" if result.kind == \"delete-subtree\" else status.primary_entry_id,"
+    }
+  },
+  "pytest:project/tests/test_curation.py::test_copy_of_a_directory_replays_its_root_and_remove_returns_at_the_commit": {
+    "command": "./bin/test -n 0 'project/tests/test_curation.py::test_copy_of_a_directory_replays_its_root_and_remove_returns_at_the_commit' -q",
+    "defect": "Expose an identifier in the entry slot of a removal retry.",
+    "expect": "incomplete removal at return",
+    "plant": {
+      "path": "project/biblios/shelf.py",
+      "replace": "request_id, result.kind, \"\", (), result.revision_before, result.revision_after, True",
+      "with": "request_id, result.kind, request_id, (), result.revision_before, result.revision_after, True"
+    }
+  },
+  "pytest:project/tests/test_curation.py::test_retry_with_the_same_operation_id_returns_the_original_result": {
+    "command": "./bin/test -n 0 'project/tests/test_curation.py::test_retry_with_the_same_operation_id_returns_the_original_result' -q",
+    "defect": "Report the current revision instead of the original one on an excised creation.",
+    "expect": "late replay disclosed a removed entry",
+    "plant": {
+      "path": "project/biblios/shelf.py",
+      "replace": "request_id, result.kind, \"\", (), result.revision_before, result.revision_after, True",
+      "with": "request_id, result.kind, \"\", (), result.revision_before, self.revision, True"
+    }
+  },
+  "pytest:project/tests/test_distinct.py::test_a_selected_entry_changed_during_the_walk_is_judged_at_assembly[delete]": {
+    "command": "./bin/test -n 0 'project/tests/test_distinct.py::test_a_selected_entry_changed_during_the_walk_is_judged_at_assembly[delete]' -q",
+    "defect": "Confuse a late deletion with an unconverted entry at assembly.",
+    "expect": "assert",
+    "plant": {
+      "path": "project/biblios/search.py",
+      "replace": "            category = \"not-live\"",
+      "with": "            category = \"not-accepted\""
+    }
+  },
+  "pytest:project/tests/test_distinct.py::test_a_stack_member_changed_during_the_walk_is_withheld_on_its_own_shelf": {
+    "command": "./bin/test -n 0 'project/tests/test_distinct.py::test_a_stack_member_changed_during_the_walk_is_withheld_on_its_own_shelf' -q",
+    "defect": "Misclassify a deleted stack member during final authority verification.",
+    "expect": "assert",
+    "plant": {
+      "path": "project/biblios/search.py",
+      "replace": "            category = \"not-live\"",
+      "with": "            category = \"not-accepted\""
+    }
+  },
+  "pytest:project/tests/test_distinct.py::test_an_assembly_withholding_names_its_reason_after_a_walk_withholding": {
+    "command": "./bin/test -n 0 'project/tests/test_distinct.py::test_an_assembly_withholding_names_its_reason_after_a_walk_withholding' -q",
+    "defect": "Keep a damaged sibling's earlier reason after the selected entry disappears.",
+    "expect": "assert",
+    "plant": {
+      "path": "project/biblios/search.py",
+      "replace": "            held[0] = category",
+      "with": "            pass"
+    }
+  },
+  "pytest:project/tests/test_distinct.py::test_an_entry_refused_before_the_walk_never_heads_its_source": {
+    "command": "./bin/test -n 0 'project/tests/test_distinct.py::test_an_entry_refused_before_the_walk_never_heads_its_source' -q",
+    "defect": "Exclude pre-scoring rejections from the distinct ineligible count.",
+    "expect": "pre-scoring refusal count",
+    "plant": {
+      "path": "project/biblios/distinct.py",
+      "replace": "        outcome.ineligible + refused,",
+      "with": "        outcome.ineligible,"
+    }
+  },
+  "pytest:project/tests/test_donor.py::test_a_nominated_duplicate_reuses_its_name_row_only_for_a_complete_identical_input[different-name]": {
+    "command": "./bin/test -n 0 'project/tests/test_donor.py::test_a_nominated_duplicate_reuses_its_name_row_only_for_a_complete_identical_input[different-name]' -q",
+    "defect": "Misclassify a donor's processed logical retirement.",
+    "expect": "assert",
+    "plant": {
+      "path": "project/biblios/core.py",
+      "replace": "            self._report(entry_id, \"removed\", stage_sha256=stage.stage_sha256)",
+      "with": "            self._report(entry_id, \"unconverted\", stage_sha256=stage.stage_sha256)"
+    }
+  },
+  "pytest:project/tests/test_donor.py::test_a_nominated_duplicate_reuses_its_name_row_only_for_a_complete_identical_input[identical]": {
+    "command": "./bin/test -n 0 'project/tests/test_donor.py::test_a_nominated_duplicate_reuses_its_name_row_only_for_a_complete_identical_input[identical]' -q",
+    "defect": "Misclassify a donor's processed logical retirement.",
+    "expect": "assert",
+    "plant": {
+      "path": "project/biblios/core.py",
+      "replace": "            self._report(entry_id, \"removed\", stage_sha256=stage.stage_sha256)",
+      "with": "            self._report(entry_id, \"unconverted\", stage_sha256=stage.stage_sha256)"
+    }
+  },
+  "pytest:project/tests/test_donor.py::test_a_nominated_duplicate_reuses_its_name_row_only_for_a_complete_identical_input[path-in-name-input]": {
+    "command": "./bin/test -n 0 'project/tests/test_donor.py::test_a_nominated_duplicate_reuses_its_name_row_only_for_a_complete_identical_input[path-in-name-input]' -q",
+    "defect": "Misclassify a donor's processed logical retirement.",
+    "expect": "assert",
+    "plant": {
+      "path": "project/biblios/core.py",
+      "replace": "            self._report(entry_id, \"removed\", stage_sha256=stage.stage_sha256)",
+      "with": "            self._report(entry_id, \"unconverted\", stage_sha256=stage.stage_sha256)"
+    }
+  },
+  "pytest:project/tests/test_donor.py::test_donor_eligibility_uses_actual_ordered_inputs_and_current_same_shelf_view[missing]": {
+    "command": "./bin/test -n 0 'project/tests/test_donor.py::test_donor_eligibility_uses_actual_ordered_inputs_and_current_same_shelf_view[missing]' -q",
+    "defect": "Treat a missing donor as a corrupt binding instead of falling back to a fresh conversion.",
+    "expect": "assert",
+    "plant": {
+      "path": "project/biblios/core.py",
+      "replace": "            return None  # A genuinely removed nominee is an ordinary miss.",
+      "with": "            raise ConsumerError(\"donor-view-changed\", stage=\"index\")"
     }
   },
   "pytest:project/tests/test_progress.py::test_a_named_pass_keeps_unrelated_yielded_work_visible": {
@@ -53,6 +393,36 @@
       "with": "covered = self._covered_revision(self.revision)"
     }
   },
+  "pytest:project/tests/test_reconcile.py::test_curate_reconcile_search_follows_the_phase_scenario": {
+    "command": "./bin/test -n 0 'project/tests/test_reconcile.py::test_curate_reconcile_search_follows_the_phase_scenario' -q",
+    "defect": "Suppress the diagnostic for a lagging index after a logical deletion.",
+    "expect": "assert",
+    "plant": {
+      "path": "project/biblios/search.py",
+      "replace": "            self._withhold(entry_id, verified)",
+      "with": "            if verified != \"not-live\":\n                self._withhold(entry_id, verified)"
+    }
+  },
+  "pytest:project/tests/test_search.py::test_hits_carry_the_citation_and_read_follows_it_to_a_page": {
+    "command": "./bin/test -n 0 'project/tests/test_search.py::test_hits_carry_the_citation_and_read_follows_it_to_a_page' -q",
+    "defect": "Suppress a deleted single-shelf candidate without the released withholding record.",
+    "expect": "assert",
+    "plant": {
+      "path": "project/biblios/search.py",
+      "replace": "            self._withhold(entry_id, verified)",
+      "with": "            if verified != \"not-live\":\n                self._withhold(entry_id, verified)"
+    }
+  },
+  "pytest:project/tests/test_stack.py::test_dead_entry_hit_is_refused_and_reported_by_shelf": {
+    "command": "./bin/test -n 0 'project/tests/test_stack.py::test_dead_entry_hit_is_refused_and_reported_by_shelf' -q",
+    "defect": "Drop stale candidate diagnostics during the merged retrieval.",
+    "expect": "assert",
+    "plant": {
+      "path": "project/biblios/search.py",
+      "replace": "            self._withhold(entry_id, verified)",
+      "with": "            if verified != \"not-live\":\n                self._withhold(entry_id, verified)"
+    }
+  },
   "pytest:project/tests/test_stack.py::test_direct_and_us_bedrock_shelves_keep_distinct_identities": {
     "defect": "Compare stack members by provider and dimension only",
     "expect": "DID NOT RAISE",
@@ -60,6 +430,56 @@
       "path": "project/biblios/stack.py",
       "replace": "    if len(distinct) > 1:\n",
       "with": "    if len({(i.provider, i.dim) for i in distinct}) > 1:\n"
+    }
+  },
+  "pytest:project/tests/test_unaccepted_removal.py::test_a_forged_first_mirror_record_moves_nothing_without_the_callers_origin": {
+    "command": "./bin/test -n 0 'project/tests/test_unaccepted_removal.py::test_a_forged_first_mirror_record_moves_nothing_without_the_callers_origin' -q",
+    "defect": "Lose the caller's origin refusal after a forged grant is checked.",
+    "expect": "assert",
+    "plant": {
+      "path": "project/biblios/core.py",
+      "replace": "                self._report(entry_id, \"pending\", refused.code)",
+      "with": "                self._report(entry_id, \"pending\", \"held\")"
+    }
+  },
+  "pytest:project/tests/test_unaccepted_removal.py::test_a_lost_removal_result_is_re_presented_without_another_effect": {
+    "command": "./bin/test -n 0 'project/tests/test_unaccepted_removal.py::test_a_lost_removal_result_is_re_presented_without_another_effect' -q",
+    "defect": "Mistake a lost first-mirror result for an acknowledged outcome.",
+    "expect": "assert",
+    "plant": {
+      "path": "project/biblios/core.py",
+      "replace": "                    \"acceptance-unacknowledged\",",
+      "with": "                    \"committed\","
+    }
+  },
+  "pytest:project/tests/test_unaccepted_removal.py::test_a_removed_entrys_pending_publication_is_never_promoted_served_or_revived": {
+    "command": "./bin/test -n 0 'project/tests/test_unaccepted_removal.py::test_a_removed_entrys_pending_publication_is_never_promoted_served_or_revived' -q",
+    "defect": "Confuse a removed pending publication with a merely changed version.",
+    "expect": "assert",
+    "plant": {
+      "path": "project/biblios/core.py",
+      "replace": "            else \"entry-removed\"",
+      "with": "            else \"stale-view\""
+    }
+  },
+  "pytest:project/tests/test_unaccepted_removal.py::test_bytes_that_are_not_the_cores_own_first_mirror_never_move": {
+    "command": "./bin/test -n 0 'project/tests/test_unaccepted_removal.py::test_bytes_that_are_not_the_cores_own_first_mirror_never_move' -q",
+    "defect": "Treat independent replacement bytes as absent during old removal recovery.",
+    "expect": "assert",
+    "plant": {
+      "path": "project/biblios/core.py",
+      "replace": "            self._report(entry_id, \"removed\", \"mirror-user-owned\")",
+      "with": "            self._report(entry_id, \"removed\", \"mirror-missing\")"
+    }
+  },
+  "pytest:project/tests/test_unaccepted_removal.py::test_the_cores_own_first_mirror_is_retired_by_an_authenticated_removal_stage": {
+    "command": "./bin/test -n 0 'project/tests/test_unaccepted_removal.py::test_the_cores_own_first_mirror_is_retired_by_an_authenticated_removal_stage' -q",
+    "defect": "Forget to move a caller-authenticated first mirror after logical deletion.",
+    "expect": "assert",
+    "plant": {
+      "path": "project/biblios/core.py",
+      "replace": "                if prepared.action == \"remove\" and prepared.grant is not None:",
+      "with": "                if False:"
     }
   },
   "pytest:tests/test_check.py::test_all_is_default_locked_ordered_and_cwd_independent": {

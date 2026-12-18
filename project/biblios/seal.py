@@ -27,6 +27,7 @@ from typing import Any
 
 from castle.namespace import NamespaceError, SnapshotRecord, open_namespace
 
+from biblios import cleanup
 from biblios.errors import BibliosError, IndexLagError
 from biblios.progress import (
     diagnose,
@@ -47,6 +48,7 @@ from biblios.shelf import (
 from biblios.verify import VerifyReport
 
 SEAL_SCHEMA = "biblios.seal/1"
+_MANAGED_SEAL = "biblios.seal/2"
 DIGESTED = (
     "shelf.json",
     "palace/index/chunks.sqlite",
@@ -54,6 +56,7 @@ DIGESTED = (
     "palace/meta/embedder.toml",
     "palace/watermark.json",
 )
+_DIGESTS = {SEAL_SCHEMA: DIGESTED, _MANAGED_SEAL: (*DIGESTED, cleanup._LEDGER)}
 _FIELDS = {"schema", "generation", "sealed_at", "snapshot", "sealed_revision", "digests"}
 _SNAPSHOT_FIELDS = {"snapshot_id", "cas_id", "size", "captured_revision"}
 
@@ -83,12 +86,14 @@ class SealRecord:
     def from_mapping(cls, value: Any) -> SealRecord:
         if not isinstance(value, dict) or set(value) != _FIELDS:
             raise BibliosError(f"seal record does not carry the {SEAL_SCHEMA} fields")
-        if value["schema"] != SEAL_SCHEMA:
+        if not isinstance(value["schema"], str) or value["schema"] not in _DIGESTS:
             raise BibliosError(f"unsupported seal schema: {value['schema']!r}")
         snapshot = value["snapshot"]
         if not isinstance(snapshot, dict) or set(snapshot) != _SNAPSHOT_FIELDS:
             raise BibliosError("seal record carries a malformed snapshot")
-        if not isinstance(value["digests"], dict) or set(value["digests"]) != set(DIGESTED):
+        if not isinstance(value["digests"], dict) or set(value["digests"]) != set(
+            _DIGESTS[value["schema"]]
+        ):
             raise BibliosError("seal record does not digest the sealed files")
         for name in ("generation", "sealed_revision"):
             if type(value[name]) is not int:
@@ -110,6 +115,7 @@ class SealRecord:
             snapshot=SnapshotRecord(**snapshot),
             sealed_revision=value["sealed_revision"],
             digests=dict(digests),
+            schema=value["schema"],
         )
 
     @classmethod
@@ -123,11 +129,13 @@ class SealRecord:
 
 
 def seal(shelf: Shelf) -> SealRecord:
-    """Make the shelf a static artifact; refuses before any write unless it is ready."""
-    with shelf._handle.mutex:
+    """Drain pending cleanup and seal only an indexed, settled shelf."""
+    with shelf._mutex:
         if shelf.sealed:
             raise BibliosError(f"shelf {shelf.shelf_id} is already sealed")
         require_identity(shelf)
+        if shelf.cleanup_status().pending:
+            shelf.drain_cleanup()
         if not store_built(shelf):
             raise BibliosError("the index has never been built; reconcile before sealing")
         # The explicit diagnosis is the one place readiness is evaluated anew.
@@ -171,9 +179,10 @@ def _transition(shelf: Shelf) -> SealRecord:
             _set_journal(db, "delete")
         manifest = replace(shelf.manifest, mode="sealed", generation=shelf.manifest.generation + 1)
         staged_manifest.write_text(manifest.dumps())
+        schema = _MANAGED_SEAL if manifest.schema == cleanup.MANAGED_SCHEMA else SEAL_SCHEMA
         digests = {
             name: _digest(staged_manifest if name == MANIFEST_NAME else shelf.root / name)
-            for name in DIGESTED
+            for name in _DIGESTS[schema]
         }
         record = SealRecord(
             generation=manifest.generation,
@@ -181,6 +190,7 @@ def _transition(shelf: Shelf) -> SealRecord:
             snapshot=snapshot,
             sealed_revision=sealed_revision,
             digests=digests,
+            schema=schema,
         )
         staged_record.write_text(json.dumps(record.to_mapping(), indent=2, sort_keys=True) + "\n")
         os.replace(staged_manifest, manifest_path)
@@ -214,6 +224,8 @@ def verify_seal(shelf: Shelf) -> VerifyReport:
         record = SealRecord.read(record_path)
     except BibliosError as error:
         return VerifyReport(ok=False, problems=(str(error),))
+    if (shelf.manifest.schema == cleanup.MANAGED_SCHEMA) != (record.schema == _MANAGED_SEAL):
+        problems.append("seal does not match the shelf's cleanup contract")
     for name, expected in record.digests.items():
         path = shelf.root / name
         if not path.is_file():

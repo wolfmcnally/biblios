@@ -116,6 +116,17 @@ def consumer_fixture(directory: Path) -> ConsumerFixture:
     return ConsumerFixture(binding, handle, bind_shelf(binding, handle), info.root_id, settings)
 
 
+def legacy_curate(bound: BoundShelf, request: CurationRequest):
+    """Reproduce an external owner's logical removal during a read or index operation."""
+    from biblios.curation import DeleteEntry
+    from tests.support import logical_delete
+
+    action = request.action
+    if isinstance(action, DeleteEntry):
+        return logical_delete(bound._shelf, action.entry_id, request.operation_id, action.recursive)
+    return bound.curate(request).mutation
+
+
 def indexed_fixture(directory: Path) -> ConsumerFixture:
     """Seed via the shipped directory pipeline; consumer behavior is the test boundary."""
     from biblios.testing import HashEmbedder

@@ -15,7 +15,7 @@ from biblios.control import CallControl, ConsumerError
 from biblios.curation import CurationRequest, DeleteEntry, RelocateEntry, ReplaceContent
 from biblios.distinct import DistinctSources
 from biblios.testing import HashEmbedder
-from tests.consumer_fixtures import consumer_fixture, identifier
+from tests.consumer_fixtures import consumer_fixture, identifier, legacy_curate
 
 SCORE = re.compile(r"score-(\d+)")
 
@@ -310,8 +310,9 @@ def test_a_stack_member_changed_during_the_walk_is_withheld_on_its_own_shelf(
         entry_a = _entry_id(one, "a.txt")
 
         def delete_a() -> None:
-            one.bound.curate(
-                CurationRequest(identifier(), one.bound.view.revision, DeleteEntry(entry_a))
+            legacy_curate(
+                one.bound,
+                CurationRequest(identifier(), one.bound.view.revision, DeleteEntry(entry_a)),
             )
 
         result = _stack_search(
@@ -446,7 +447,9 @@ def test_a_selected_entry_changed_during_the_walk_is_judged_at_assembly(
                 "replace": ReplaceContent(entry_a, b"different body"),
                 "delete": DeleteEntry(entry_a),
             }[mutation]
-            fixture.bound.curate(CurationRequest(identifier(), fixture.bound.view.revision, action))
+            legacy_curate(
+                fixture.bound, CurationRequest(identifier(), fixture.bound.view.revision, action)
+            )
 
         result = _search(
             fixture,
@@ -558,7 +561,9 @@ def test_an_entry_refused_before_the_walk_never_heads_its_source(tmp_path: Path)
             _names(result),
             [(w.category, w.count) for w in result.withheld],
             result.distinct.ineligible,
-        ) == (["other", "tail"], [("mirror-changed", 2)], 2)
+            # Both chunks and the filename candidate fail before the scorer can
+            # rank even the candidate that would have fallen below the old cut.
+        ) == (["other", "tail"], [("mirror-changed", 3)], 3), "pre-scoring refusal count"
     finally:
         fixture.close()
 
@@ -575,8 +580,9 @@ def test_an_assembly_withholding_names_its_reason_after_a_walk_withholding(
         lead = _entry_id(fixture, "lead.txt")
 
         def delete_lead() -> None:
-            fixture.bound.curate(
-                CurationRequest(identifier(), fixture.bound.view.revision, DeleteEntry(lead))
+            legacy_curate(
+                fixture.bound,
+                CurationRequest(identifier(), fixture.bound.view.revision, DeleteEntry(lead)),
             )
 
         result = _search(

@@ -23,6 +23,7 @@ from palace.rerank import Reranker
 from palace.writer_lock import WriterLockTimeout, writer_lock
 
 from biblios.binding import ShelfBinding, validate_handle
+from biblios.cleanup import CleanupStatus, locked
 from biblios.config import Settings
 from biblios.control import (
     CallControl,
@@ -30,7 +31,6 @@ from biblios.control import (
     Observation,
     ShelfView,
     Stage,
-    controlled,
     provider_outcome,
 )
 from biblios.curation import (
@@ -68,7 +68,7 @@ class BoundShelf:
     """An admitted consumer lifetime; close never closes a borrowed handle."""
 
     def __init__(self, binding: ShelfBinding, shelf: Shelf) -> None:
-        self.binding = binding
+        self._binding = binding
         self._shelf = shelf
         self._closed = False
         self._active = 0
@@ -79,14 +79,31 @@ class BoundShelf:
         """True only inside an explicit sweep, whose own reads pass a missing index."""
 
     @property
+    def binding(self) -> ShelfBinding:
+        """Current verified binding, including any completed local cutover."""
+        return self._shelf._layout or self._binding
+
+    def cleanup_status(self) -> CleanupStatus:
+        return self._read(self._shelf.cleanup_status, CallControl())
+
+    def drain_cleanup(self, *, control: CallControl = CallControl()) -> CleanupStatus:
+        with self._working(control=control, stage="history"):
+            with locked(self._shelf, control, "history"):
+                self._admit(write=True)
+                control.check("history")
+                return self._shelf.drain_cleanup()
+
+    @property
     def active_work(self) -> int:
         """Synchronous calls still holding supplied providers; zero before unmount."""
         with self._lifecycle:
             return self._active
 
     @contextmanager
-    def _working(self, *, recover: bool = False) -> Iterator[None]:
-        with self._shelf._handle.mutex:
+    def _working(
+        self, *, recover: bool = False, control: CallControl | None = None, stage: Stage = "search"
+    ) -> Iterator[None]:
+        with locked(self._shelf, control, stage):
             with self._lifecycle:
                 self._admit(recover=recover)
                 self._active += 1
@@ -109,8 +126,8 @@ class BoundShelf:
 
         ``recover`` is only the explicit sweep, which rebuilds a lost index from the
         accepted mirrors; every other call refuses a missing index."""
-        with self._working(recover=recover), ExitStack() as stack:
-            with self._shelf._handle.mutex:
+        with self._working(recover=recover, control=control, stage=stage), ExitStack() as stack:
+            with locked(self._shelf, control, stage):
                 self._admit(write=True, recover=recover)
             if recover:
                 self._recovering = True
@@ -205,13 +222,13 @@ class BoundShelf:
         ]
         return [generation, selectors]
 
-    def _search_identity(self) -> tuple:
+    def _search_identity(self, control: CallControl) -> tuple:
         """What a search must find unchanged across its provider calls: the admitted
         shelf, namespace epoch and lineage, database generation and store terms, but not
         the revision or the accepted-state accumulator. Entries curated or accepted while
         the query embeds do not refuse the answer; every returned hit is proven against
         its own current accepted record by the strict per-hit check instead."""
-        with self._shelf._handle.mutex:
+        with locked(self._shelf, control, "search"):
             view = self._admit()
             return (replace(view, revision=0, derived_view=""), self._store_terms())
 
@@ -231,7 +248,7 @@ class BoundShelf:
 
     @property
     def view(self) -> ShelfView:
-        with self._shelf._handle.mutex:
+        with self._shelf._mutex:
             try:
                 return self._view()
             except ConsumerError:
@@ -240,7 +257,7 @@ class BoundShelf:
                 raise ConsumerError("view-unreadable", stage="read") from error
 
     def _read(self, call: Callable[[], T], control: CallControl) -> T:
-        with self._shelf._handle.mutex:
+        with locked(self._shelf, control, "read"):
             self._admit()
             control.check("read")
             try:
@@ -305,7 +322,7 @@ class BoundShelf:
         """Publish a no-sidecar dynamic read checkpoint as the admitted writer."""
         from biblios.progress import prepare_readable
 
-        with self._writer("consumer readable checkpoint"), self._shelf._handle.mutex:
+        with self._writer("consumer readable checkpoint"), self._shelf._mutex:
             self._admit(write=True)
             try:
                 return prepare_readable(self._shelf)
@@ -321,7 +338,7 @@ class BoundShelf:
         sidecars; ``busy`` is a per-call answer, never a shelf-wide failure."""
         from biblios.progress import settle_for_readers
 
-        with self._writer("consumer reader settle"), self._shelf._handle.mutex:
+        with self._writer("consumer reader settle"), self._shelf._mutex:
             self._admit(write=True)
             return settle_for_readers(self._shelf)
 
@@ -388,7 +405,7 @@ class BoundShelf:
         name: str,
     ) -> CurationRequest:
         """Capture a finite frozen copy inventory for retention and exact replay."""
-        with self._shelf._handle.mutex:
+        with self._shelf._mutex:
             view = self._admit()
             if view.revision != expected_revision:
                 raise ConsumerError("namespace-revision-conflict", stage="curation")
@@ -426,7 +443,7 @@ class BoundShelf:
         ``distinct`` asks for one result per source (:class:`biblios.distinct.DistinctSources`)."""
         if embedder is None or reranker is None:
             raise ConsumerError("provider-required", stage="search")
-        with self._working():
+        with self._working(control=control):
             return self._search(
                 query,
                 embedder=embedder,
@@ -449,7 +466,7 @@ class BoundShelf:
         distinct: DistinctSources | None = None,
     ) -> SearchResult:
         try:
-            before = self._search_identity()
+            before = self._search_identity(control)
             views = None if acceleration is None else {self._shelf.palace_store: self.view}
         except ConsumerError:
             raise
@@ -463,12 +480,13 @@ class BoundShelf:
                     query,
                     limit=limit,
                     embedder=_EmbedderFence(embedder, control),
-                    reranker=_RerankerFence(reranker, control),
+                    reranker=reranker,
+                    _control=control,
                     strict=True,
                     _vector_cache=cache,
                     _distinct=fenced(distinct, control),
                 )
-            if self._search_identity() != before:
+            if self._search_identity(control) != before:
                 raise ConsumerError("stale-view", stage="search")
             control.check("search")
             self._observe(result.observations)
@@ -551,7 +569,7 @@ class BoundShelf:
                 views = {self._shelf.palace_store: self.view}
                 with acceleration._admitting(views) as cache:
                     resident = cache.warm(self._shelf.palace_store)
-                with self._shelf._handle.mutex:
+                with self._shelf._mutex:
                     self._admit()
                 return resident
             except ConsumerError:
@@ -693,7 +711,7 @@ class BoundShelf:
             if self._active:
                 raise ConsumerError("work-active", stage="binding")
             self._closed = True
-        with self._shelf._handle.mutex:
+        with self._shelf._mutex:
             self._shelf.close()
 
     def __enter__(self) -> BoundShelf:
@@ -755,20 +773,6 @@ class _EmbedderFence:
         pass  # The injected provider always remains caller-owned.
 
 
-class _RerankerFence:
-    def __init__(self, provider: Reranker, control: CallControl) -> None:
-        self.provider, self.control = provider, control
-
-    def score(self, query: str, texts: Sequence[str]) -> list[float]:
-        return controlled(lambda: self.provider.score(query, texts), self.control, "search")
-
-    def probe(self) -> None:
-        controlled(self.provider.probe, self.control, "search")
-
-    def close(self) -> None:
-        pass  # The injected provider always remains caller-owned.
-
-
 class BoundStack:
     """Only the supplied admitted members, with one Palace union rerank."""
 
@@ -776,10 +780,10 @@ class BoundStack:
         self._members, self._stack = members, stack
 
     @contextmanager
-    def _locked(self) -> Iterator[None]:
+    def _locked(self, control: CallControl) -> Iterator[None]:
         with ExitStack() as locks:
             for member in sorted(self._members, key=lambda item: item.binding.namespace_id):
-                locks.enter_context(member._shelf._handle.mutex)
+                locks.enter_context(locked(member._shelf, control, "search"))
             yield
 
     def search(
@@ -799,7 +803,7 @@ class BoundStack:
             raise ConsumerError("provider-required", stage="search")
         with ExitStack() as work:
             for member in self._members:
-                work.enter_context(member._working())
+                work.enter_context(member._working(control=control))
             return self._search(
                 query,
                 embedder=embedder,
@@ -822,8 +826,8 @@ class BoundStack:
         distinct: DistinctSources | None = None,
     ) -> StackResult:
         try:
-            with self._locked():
-                before = tuple(member._search_identity() for member in self._members)
+            with self._locked(control):
+                before = tuple(member._search_identity(control) for member in self._members)
                 views = (
                     None
                     if acceleration is None
@@ -835,13 +839,14 @@ class BoundStack:
                     query,
                     limit=limit,
                     embedder=_EmbedderFence(embedder, control),
-                    reranker=_RerankerFence(reranker, control),
+                    reranker=reranker,
+                    _control=control,
                     strict=True,
                     _vector_cache=cache,
                     _distinct=fenced(distinct, control),
                 )
-            with self._locked():
-                if tuple(member._search_identity() for member in self._members) != before:
+            with self._locked(control):
+                if tuple(member._search_identity(control) for member in self._members) != before:
                     raise ConsumerError("stale-view", stage="search")
                 control.check("search")
             for member in self._members:

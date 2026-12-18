@@ -1367,64 +1367,65 @@ families:
   tier: changed
   flake_rate: 0.0
   replacement_lineage: []
-- id: shelf-curation
-  kind: pytest
-  selectors:
-  - project/tests/test_curation.py
-  source_paths:
-  - project/biblios/**
-  - project/pyproject.toml
-  - project/tests/test_curation.py
+- admission: Retains the directory API proofs with the permanent removal and redacted
+    replay contract.
+  contract: A directory curation returns a typed mutation bound to a stable entry
+    and operation. Exact retries preserve original revisions, redact excised identities
+    and cannot reapply a removed operation. Removing a current entry disposes of its
+    mirror and index before success. Independent copies survive.
   covers:
   - project/biblios/**
   - project/pyproject.toml
   - project/tests/test_curation.py
-  contract: 'Every curation operation is one atomic Castle namespace mutation keyed
-    by a stable entry id and answered with a typed Mutation: paths resolve at answer
-    time, duplicate content is reported, a retry with the same operation id returns
-    the original outcome even after the path changed or the entry disappeared, a reused
-    id with another request is a conflict, a directory copy replays its root, an interrupted
-    removal finishes its cleanup on retry, and a relative shelf root still removes
-    index rows.'
-  risk_class: product-contract
-  oracle: 'Over temporary shelves: Mutation kinds, entry ids and revisions compare
-    as documented; DuplicateContentError names the holder; replays carry replayed=True
-    with the original ids and revisions; mismatched reuse raises; Palace file rows
-    and mirrors are gone after remove and after its retry.'
-  admission: First product phase; extended after the advisory code review.
+  flake_rate: 0
+  id: shelf-curation
+  kind: pytest
   nearest_overlap: shelf-reconcile curates too but proves derived layers, not the
     mutations themselves.
-  tier: changed
-  flake_rate: 0.0
+  oracle: Use actual entry IDs, path changes, content conflicts, revision receipts,
+    indexed file membership, mirror existence and observed provider calls on temporary
+    shelves. Compare the result at removal with a later reconciliation.
   replacement_lineage: []
-- id: shelf-reconcile
-  kind: pytest
+  risk_class: product-contract
   selectors:
-  - project/tests/test_reconcile.py
+  - project/tests/test_curation.py
   source_paths:
   - project/biblios/**
   - project/pyproject.toml
-  - project/tests/test_reconcile.py
-  covers:
-  - project/biblios/**
-  - project/pyproject.toml
-  - project/tests/test_reconcile.py
+  - project/tests/test_curation.py
+  tier: changed
+- admission: 'First product phase: the derived layers are the product.'
   contract: 'reconcile derives mirrors and the Palace index from the live namespace
     only: replacement and rename behave as the phase states, unconvertible files are
     marked and never indexed, identity discipline refuses before any write, interrupted
-    builds recover, and a configured Drawbridge stage''s rendering becomes the mirror.'
-  risk_class: product-contract
+    builds recover, and a configured Drawbridge stage''s rendering becomes the mirror.
+    A logical deletion committed before upgrade still reconciles, leaving its retained
+    history accessible.'
+  covers:
+  - project/biblios/**
+  - project/pyproject.toml
+  - project/tests/test_reconcile.py
+  - project/tests/support.py
+  flake_rate: 0
+  id: shelf-reconcile
+  kind: pytest
+  nearest_overlap: shelf-verify reads the same derived state but only reports disagreement;
+    shelf-search consumes the index.
   oracle: 'Over a temporary shelf with the deterministic embedder: the phase scenario''s
     hits, re-embedding counts and Castle bytes; unconverted labels and empty index
     rows; UndeclaredEmbedderError and a byte-identical store after a failed probe;
     rebuild after an identity-less database and completion after an interrupted build;
     the semantic rendering read back when stages are configured.'
-  admission: 'First product phase: the derived layers are the product.'
-  nearest_overlap: shelf-verify reads the same derived state but only reports disagreement;
-    shelf-search consumes the index.
-  tier: changed
-  flake_rate: 0.0
   replacement_lineage: []
+  risk_class: product-contract
+  selectors:
+  - project/tests/test_reconcile.py
+  source_paths:
+  - project/biblios/**
+  - project/pyproject.toml
+  - project/tests/test_reconcile.py
+  - project/tests/support.py
+  tier: changed
 - id: shelf-verify
   kind: pytest
   selectors:
@@ -1449,33 +1450,35 @@ families:
   tier: changed
   flake_rate: 0.0
   replacement_lineage: []
-- id: shelf-search
+- admission: 'First product phase: search is the shelf''s purpose.'
+  contract: Search hits carry the shelf id, entry id, current path, heading, chunk,
+    scores and rerank status; a chunk naming no live entry is refused; read follows
+    a hit to a page; rerank can be disabled without constructing a reranker and degrades
+    to fused order on failure. A pre-upgrade deletion leaves a diagnostic until reconciliation.
+  covers:
+  - project/biblios/**
+  - project/pyproject.toml
+  - project/tests/test_search.py
+  - project/tests/support.py
+  flake_rate: 0
+  id: shelf-search
   kind: pytest
+  nearest_overlap: shelf-reconcile searches too but asserts presence and absence,
+    not hit shape or rerank status.
+  oracle: 'Over a reconciled temporary shelf: hit fields match the entry; a deleted
+    entry''s chunk lands in refused and never in hits; read by page selects the named
+    section and refuses an absent one; disabled rerank leaves the reranker uncalled
+    with status disabled and a RerankUnavailableError yields status failed with hits.'
+  replacement_lineage: []
+  risk_class: product-contract
   selectors:
   - project/tests/test_search.py
   source_paths:
   - project/biblios/**
   - project/pyproject.toml
   - project/tests/test_search.py
-  covers:
-  - project/biblios/**
-  - project/pyproject.toml
-  - project/tests/test_search.py
-  contract: Search hits carry the shelf id, entry id, current path, heading, chunk,
-    scores and rerank status; a chunk naming no live entry is refused; read follows
-    a hit to a page; rerank can be disabled without constructing a reranker and degrades
-    to fused order on failure.
-  risk_class: product-contract
-  oracle: 'Over a reconciled temporary shelf: hit fields match the entry; a deleted
-    entry''s chunk lands in refused and never in hits; read by page selects the named
-    section and refuses an absent one; disabled rerank leaves the reranker uncalled
-    with status disabled and a RerankUnavailableError yields status failed with hits.'
-  admission: 'First product phase: search is the shelf''s purpose.'
-  nearest_overlap: shelf-reconcile searches too but asserts presence and absence,
-    not hit shape or rerank status.
+  - project/tests/support.py
   tier: changed
-  flake_rate: 0.0
-  replacement_lineage: []
 - id: shelf-index-progress
   kind: pytest
   selectors:
@@ -1516,36 +1519,39 @@ families:
   tier: changed
   flake_rate: 0.0
   replacement_lineage: []
-- id: shelf-stack
-  kind: pytest
-  selectors:
-  - project/tests/test_stack.py
-  source_paths:
-  - project/biblios/**
-  - project/pyproject.toml
-  - project/tests/test_stack.py
-  covers:
-  - project/biblios/**
-  - project/pyproject.toml
-  - project/tests/test_stack.py
+- admission: 'Second product phase: federated search is the stack''s purpose.'
   contract: A stack over opened shelves refuses empty, duplicate, undeclared-selector
     and mixed-identity declarations before any query, admits lagging and unbuilt members
     and names them in the answer, searches the built stores through Palace with one
     rerank over the union, attributes every hit to its shelf and current path, refuses
-    dead chunks by shelf and entry, and routes citations by shelf id.
-  risk_class: product-contract
+    dead chunks by shelf and entry, and routes citations by shelf id. Attribute a
+    stale index row from an earlier deletion to its own shelf.
+  covers:
+  - project/biblios/**
+  - project/pyproject.toml
+  - project/tests/test_stack.py
+  - project/tests/support.py
+  flake_rate: 0
+  id: shelf-stack
+  kind: pytest
+  nearest_overlap: shelf-search proves single-shelf hits; shelf-index-progress proves
+    single-shelf lag; this family proves the union and its attribution.
   oracle: 'Over two or three temporary shelves with the deterministic embedder and
     reranker: hits from both shelves with correct ids and paths after a rename and
     exactly one reranker call; MixedIdentityError naming both identities and the odd
     shelf with no embedder or reranker call; a lagging member named in indexing and
     its hits appearing once reconciled; a deleted entry''s chunk in refused; resolve,
     read and download reaching the right shelf and an unknown shelf id refused.'
-  admission: 'Second product phase: federated search is the stack''s purpose.'
-  nearest_overlap: shelf-search proves single-shelf hits; shelf-index-progress proves
-    single-shelf lag; this family proves the union and its attribution.
-  tier: changed
-  flake_rate: 0.0
   replacement_lineage: []
+  risk_class: product-contract
+  selectors:
+  - project/tests/test_stack.py
+  source_paths:
+  - project/biblios/**
+  - project/pyproject.toml
+  - project/tests/test_stack.py
+  - project/tests/support.py
+  tier: changed
 - id: shelf-seal
   kind: pytest
   selectors:
@@ -1678,8 +1684,28 @@ families:
   tier: changed
   flake_rate: 0.0
   replacement_lineage: []
-- id: cli-thin-plane
+- admission: Finite local argument cases, temporary shelves and deterministic test
+    providers; no production test seam, network or model calls. Two help children
+    have 20-second limits. Observed assertion-specific faults are recorded before
+    admission.
+  contract: Shell parsing preserves settled library operations, complete output, explicit
+    configuration and resource lifetime; console/module wiring reaches that interface.
+    Both installed help surfaces list cleanup-status and drain-cleanup.
+  covers:
+  - project/biblios/cli.py
+  - project/biblios/__main__.py
+  - project/pyproject.toml
+  - project/uv.lock
+  - project/tests/test_cli.py
+  flake_rate: 0
+  id: cli-thin-plane
   kind: pytest
+  nearest_overlap: Existing library suites prove domain behavior but never parse CLI
+    arguments, present CLI streams or execute the installed/module entry points.
+  oracle: Public typed result data and exact input bytes/call arguments, independent
+    persisted shelf reads, stderr/stdout capture and actual console/module child results.
+  replacement_lineage: []
+  risk_class: public-contract
   selectors:
   - project/tests/test_cli.py
   source_paths:
@@ -1687,26 +1713,7 @@ families:
   - project/biblios/__main__.py
   - project/pyproject.toml
   - project/tests/test_cli.py
-  covers:
-  - project/biblios/cli.py
-  - project/biblios/__main__.py
-  - project/pyproject.toml
-  - project/uv.lock
-  - project/tests/test_cli.py
-  contract: Shell parsing preserves settled library operations, complete output, explicit
-    configuration and resource lifetime; console/module wiring reaches that interface.
-  risk_class: public-contract
-  oracle: Public typed result data and exact input bytes/call arguments, independent
-    persisted shelf reads, stderr/stdout capture and actual console/module child results.
-  admission: Finite local argument cases, temporary shelves and deterministic test
-    providers; no production test seam, network or model calls. Two help children
-    have 20-second limits. Observed assertion-specific faults are recorded before
-    admission.
-  nearest_overlap: Existing library suites prove domain behavior but never parse CLI
-    arguments, present CLI streams or execute the installed/module entry points.
   tier: changed
-  flake_rate: 0.0
-  replacement_lineage: []
 - id: consumer-binding
   kind: pytest
   selectors:
@@ -1767,85 +1774,108 @@ families:
   tier: changed
   flake_rate: 0.0
   replacement_lineage: []
-- id: consumer-pipeline
-  kind: pytest
-  selectors:
-  - project/tests/test_consumer_pipeline.py
-  - project/tests/test_consumer_responsiveness.py
-  source_paths:
-  - project/biblios/**
-  - project/tests/test_consumer_pipeline.py
-  - project/tests/consumer_fixtures.py
-  - project/pyproject.toml
-  - project/uv.lock
-  - project/tests/test_consumer_responsiveness.py
-  covers:
-  - project/biblios/**
-  - project/tests/test_consumer_pipeline.py
-  - project/tests/consumer_fixtures.py
-  - project/pyproject.toml
-  - project/uv.lock
-  - project/tests/test_consumer_responsiveness.py
-  contract: 'The provider bundle''s contract through the one indexing core: conversion
-    envelopes, callback results and their uncertainty, cancellation before and during
-    dispatch, the own-name row, replay and conflicting requests, crash and post-commit
-    recovery at Palace''s real commit boundary, contested writers that never hold
-    the reader mutex, source changes during a provider window that are never published
-    over, and excision of a crash-left staged mirror.'
-  risk_class: consumer-public-contract
-  oracle: Actual public calls over unique synthetic Castle/Palace storage, independently
-    expected bytes/revisions/effects/provider counts and full pre/post inventories;
-    finite actual durable interruption boundaries where applicable.
-  admission: 'As of 2026-11-09, bounded six-family capability development; per-scenario
+- admission: 'As of 2026-11-09, bounded six-family capability development; per-scenario
     marginal value and attempted work are recorded in the append-only admissions.
     As of 2026-11-12, indexing-core-publication: the pipeline and responsiveness files
     were rewritten against the one core; renamed and new proofs are admitted with
     receipts, and their predecessors are retired by consolidation where a keeper preserves
     the scenario.'
+  contract: 'The provider bundle''s contract through the one indexing core: conversion
+    envelopes, callback results and their uncertainty, cancellation before and during
+    dispatch, the own-name row, replay and conflicting requests, crash and post-commit
+    recovery at Palace''s real commit boundary, contested writers that never hold
+    the reader mutex, source changes during a provider window that are never published
+    over, and excision of a crash-left staged mirror. This includes an external logical
+    deletion during provider work.'
+  covers:
+  - project/biblios/**
+  - project/tests/test_consumer_pipeline.py
+  - project/tests/consumer_fixtures.py
+  - project/pyproject.toml
+  - project/uv.lock
+  - project/tests/test_consumer_responsiveness.py
+  flake_rate: 0
+  id: consumer-pipeline
+  kind: pytest
   nearest_overlap: donor-reuse owns nominated body and vector reuse; indexing-core
     owns the core's stage lifecycle through the shelf facade; this family owns the
     consumer binding's provider callbacks, their uncertainty and their windows.
-  tier: changed
-  flake_rate: 0.0
+  oracle: Actual public calls over unique synthetic Castle/Palace storage, independently
+    expected bytes/revisions/effects/provider counts and full pre/post inventories;
+    finite actual durable interruption boundaries where applicable.
   replacement_lineage: []
-- id: consumer-search
-  kind: pytest
+  risk_class: consumer-public-contract
   selectors:
-  - project/tests/test_consumer_search.py
+  - project/tests/test_consumer_pipeline.py
+  - project/tests/test_consumer_responsiveness.py
   source_paths:
   - project/biblios/**
-  - project/tests/test_consumer_search.py
+  - project/tests/test_consumer_pipeline.py
   - project/tests/consumer_fixtures.py
   - project/pyproject.toml
   - project/uv.lock
-  covers:
-  - project/biblios/**
-  - project/tests/test_consumer_search.py
-  - project/tests/consumer_fixtures.py
-  - project/pyproject.toml
-  - project/uv.lock
+  - project/tests/test_consumer_responsiveness.py
+  tier: changed
+- admission: 'As of 2026-11-09, bounded six-family capability development; per-scenario
+    marginal value and attempted work are recorded in the append-only admissions.
+    No baseline reassessment or retirement. As of 2026-11-17, provider throttling
+    (operator direction relayed by the factotum, 2026-11-17): two functions (ten proofs)
+    drive Palace''s own retry loop through the search fence; each red-witnessed.'
   contract: Strict supplied-member retrieval and completion fences, active lifecycle,
     explicit lag and read-only checkpoint behavior; the query embedder runs under
     the call's deadline and cancellation as a Palace call scope, and only a Palace
     provider failure that left nothing performed reports its own code (a throttle
     as provider-throttled with its remaining hint), every other embedding failure
-    staying callback-failed.
-  risk_class: consumer-public-contract
+    staying callback-failed. External logical deletions during embedding or reranking
+    exclude the result.
+  covers:
+  - project/biblios/**
+  - project/tests/test_consumer_search.py
+  - project/tests/consumer_fixtures.py
+  - project/pyproject.toml
+  - project/uv.lock
+  flake_rate: 0
+  id: consumer-search
+  kind: pytest
+  nearest_overlap: Ordinary search deliberately permits degraded reranking and does
+    not admit supplied binding/view/cancellation contracts.
   oracle: Actual public calls over unique synthetic Castle/Palace storage, independently
     expected bytes/revisions/effects/provider counts and full pre/post inventories;
     finite actual durable interruption boundaries where applicable.
-  admission: 'As of 2026-11-09, bounded six-family capability development; per-scenario
-    marginal value and attempted work are recorded in the append-only admissions.
-    No baseline reassessment or retirement. As of 2026-11-17, provider throttling
-    (operator direction relayed by the factotum, 2026-11-17): two functions (ten proofs)
-    drive Palace''s own retry loop through the search fence; each red-witnessed.'
-  nearest_overlap: Ordinary search deliberately permits degraded reranking and does
-    not admit supplied binding/view/cancellation contracts.
-  tier: changed
-  flake_rate: 0.0
   replacement_lineage: []
-- id: consumer-history
+  risk_class: consumer-public-contract
+  selectors:
+  - project/tests/test_consumer_search.py
+  source_paths:
+  - project/biblios/**
+  - project/tests/test_consumer_search.py
+  - project/tests/consumer_fixtures.py
+  - project/pyproject.toml
+  - project/uv.lock
+  tier: changed
+- admission: As of 2026-11-09, bounded six-family capability development; per-scenario
+    marginal value and attempted work are recorded in the append-only admissions.
+    No baseline reassessment or retirement.
+  contract: Finite retained/snapshot reads and explicit complete excision/recovery
+    with selected artifact disposition and survivor preservation. A pre-upgrade logical
+    deletion continues to support exact retained reads and explicit selection of its
+    historical closure.
+  covers:
+  - project/biblios/**
+  - project/tests/test_consumer_history.py
+  - project/tests/consumer_fixtures.py
+  - project/pyproject.toml
+  - project/uv.lock
+  flake_rate: 0
+  id: consumer-history
   kind: pytest
+  nearest_overlap: Ordinary download reads live entries only; no existing Biblios
+    consumer cutover/successor proof supplies these observations.
+  oracle: Actual public calls over unique synthetic Castle/Palace storage, independently
+    expected bytes/revisions/effects/provider counts and full pre/post inventories;
+    finite actual durable interruption boundaries where applicable.
+  replacement_lineage: []
+  risk_class: consumer-public-contract
   selectors:
   - project/tests/test_consumer_history.py
   source_paths:
@@ -1854,26 +1884,7 @@ families:
   - project/tests/consumer_fixtures.py
   - project/pyproject.toml
   - project/uv.lock
-  covers:
-  - project/biblios/**
-  - project/tests/test_consumer_history.py
-  - project/tests/consumer_fixtures.py
-  - project/pyproject.toml
-  - project/uv.lock
-  contract: Finite retained/snapshot reads and explicit complete excision/recovery
-    with selected artifact disposition and survivor preservation.
-  risk_class: consumer-public-contract
-  oracle: Actual public calls over unique synthetic Castle/Palace storage, independently
-    expected bytes/revisions/effects/provider counts and full pre/post inventories;
-    finite actual durable interruption boundaries where applicable.
-  admission: As of 2026-11-09, bounded six-family capability development; per-scenario
-    marginal value and attempted work are recorded in the append-only admissions.
-    No baseline reassessment or retirement.
-  nearest_overlap: Ordinary download reads live entries only; no existing Biblios
-    consumer cutover/successor proof supplies these observations.
   tier: changed
-  flake_rate: 0.0
-  replacement_lineage: []
 - id: user-owned-mirrors
   kind: pytest
   selectors:
@@ -1935,8 +1946,36 @@ families:
   tier: changed
   flake_rate: 0.0
   replacement_lineage: []
-- id: indexing-core
+- admission: 'As of 2026-11-12, indexing-core-publication: the core and per-entry
+    publication path that every Shelf, CLI and bound-consumer entry point calls; each
+    proof red-witnessed. None of its proofs is retired; removed facade copy, direct-edit
+    and replacement proofs consolidate onto three of them.'
+  contract: One indexing core brings entries current incrementally with no Castle
+    writes, grants first mirrors only from positive creation authority, publishes
+    each entry through its own stage (authorize, promote, recheck, serve) that survives
+    restarts and lost results without re-embedding or re-signing, never serves replaced,
+    tampered, fenced or forged state, replays curation exactly, settles stores for
+    read-only readers, and keeps Castle work per call independent of shelf size. Reconcile
+    earlier logical removals under their original grants and reproduce pending acknowledgements.
+  covers:
+  - project/biblios/**
+  - project/tests/test_core.py
+  - project/tests/support.py
+  - project/pyproject.toml
+  - project/uv.lock
+  flake_rate: 0
+  id: indexing-core
   kind: pytest
+  nearest_overlap: shelf-reconcile and shelf-index-progress prove the facade's derived
+    layers and lag; user-owned-mirrors proves edit ownership; this family proves the
+    core's stage authority, replay and serving discipline.
+  oracle: 'Over temporary shelves with the deterministic embedder and an in-process
+    signing authority: outcome codes, accepted stage digests, embedder/authorization/promotion
+    counts, pending stages, Castle revisions, mirror bytes and inodes, retained files,
+    search hits and withheld categories, store header bytes and counted Castle record
+    reads.'
+  replacement_lineage: []
+  risk_class: product-contract
   selectors:
   - project/tests/test_core.py
   source_paths:
@@ -1945,34 +1984,7 @@ families:
   - project/tests/support.py
   - project/pyproject.toml
   - project/uv.lock
-  covers:
-  - project/biblios/**
-  - project/tests/test_core.py
-  - project/tests/support.py
-  - project/pyproject.toml
-  - project/uv.lock
-  contract: One indexing core brings entries current incrementally with no Castle
-    writes, grants first mirrors only from positive creation authority, publishes
-    each entry through its own stage (authorize, promote, recheck, serve) that survives
-    restarts and lost results without re-embedding or re-signing, never serves replaced,
-    tampered, fenced or forged state, replays curation exactly, settles stores for
-    read-only readers, and keeps Castle work per call independent of shelf size.
-  risk_class: product-contract
-  oracle: 'Over temporary shelves with the deterministic embedder and an in-process
-    signing authority: outcome codes, accepted stage digests, embedder/authorization/promotion
-    counts, pending stages, Castle revisions, mirror bytes and inodes, retained files,
-    search hits and withheld categories, store header bytes and counted Castle record
-    reads.'
-  admission: 'As of 2026-11-12, indexing-core-publication: the core and per-entry
-    publication path that every Shelf, CLI and bound-consumer entry point calls; each
-    proof red-witnessed. None of its proofs is retired; removed facade copy, direct-edit
-    and replacement proofs consolidate onto three of them.'
-  nearest_overlap: shelf-reconcile and shelf-index-progress prove the facade's derived
-    layers and lag; user-owned-mirrors proves edit ownership; this family proves the
-    core's stage authority, replay and serving discipline.
   tier: changed
-  flake_rate: 0.0
-  replacement_lineage: []
 - id: checkpoint-seal
   kind: pytest
   selectors:
@@ -2084,8 +2096,32 @@ families:
   tier: changed
   flake_rate: 0.0
   replacement_lineage: []
-- id: donor-reuse
+- admission: 'As of 2026-11-12, indexing-core-publication: donor reuse through the
+    core; each proof red-witnessed. None of its proofs is retired; the removed pipeline
+    donor-eligibility cases and the duplicate-reuse proof consolidate onto it.'
+  contract: A caller-nominated donor lends its recorded converted body and, only for
+    identical ordered embedding inputs, its vectors; it is never selected automatically;
+    a foreign, changed, unaccepted or edited nominee lends nothing, and a store with
+    a disagreeing recorded identity refuses without rebuilding. Loss of a nominated
+    donor to a logical deletion falls back to fresh conversion.
+  covers:
+  - project/biblios/**
+  - project/tests/test_donor.py
+  - project/tests/consumer_fixtures.py
+  - project/pyproject.toml
+  - project/uv.lock
+  flake_rate: 0
+  id: donor-reuse
   kind: pytest
+  nearest_overlap: consumer-pipeline proves duplicate body reuse through the earlier
+    pipeline; checkpoint-seal proves the donor checkpoint under a seal; this family
+    proves eligibility and vector reuse.
+  oracle: 'Over a synthetic consumer domain: reused/embedded counts, submitted provider
+    inputs, accepted vector digests against the donor''s, accepted stage donor fields,
+    converter calls, refusal codes and causes, mirror and download bytes, index_meta
+    rows and post-removal search membership.'
+  replacement_lineage: []
+  risk_class: consumer-public-contract
   selectors:
   - project/tests/test_donor.py
   source_paths:
@@ -2094,30 +2130,7 @@ families:
   - project/tests/consumer_fixtures.py
   - project/pyproject.toml
   - project/uv.lock
-  covers:
-  - project/biblios/**
-  - project/tests/test_donor.py
-  - project/tests/consumer_fixtures.py
-  - project/pyproject.toml
-  - project/uv.lock
-  contract: A caller-nominated donor lends its recorded converted body and, only for
-    identical ordered embedding inputs, its vectors; it is never selected automatically;
-    a foreign, changed, unaccepted or edited nominee lends nothing, and a store with
-    a disagreeing recorded identity refuses without rebuilding.
-  risk_class: consumer-public-contract
-  oracle: 'Over a synthetic consumer domain: reused/embedded counts, submitted provider
-    inputs, accepted vector digests against the donor''s, accepted stage donor fields,
-    converter calls, refusal codes and causes, mirror and download bytes, index_meta
-    rows and post-removal search membership.'
-  admission: 'As of 2026-11-12, indexing-core-publication: donor reuse through the
-    core; each proof red-witnessed. None of its proofs is retired; the removed pipeline
-    donor-eligibility cases and the duplicate-reuse proof consolidate onto it.'
-  nearest_overlap: consumer-pipeline proves duplicate body reuse through the earlier
-    pipeline; checkpoint-seal proves the donor checkpoint under a seal; this family
-    proves eligibility and vector reuse.
   tier: changed
-  flake_rate: 0.0
-  replacement_lineage: []
 - id: excision-stores
   kind: pytest
   selectors:
@@ -2360,8 +2373,31 @@ families:
   tier: changed
   flake_rate: 0.0
   replacement_lineage: []
-- id: unaccepted-removal
+- admission: 'As of 2026-11-12, indexing-core-publication: five new proofs, each red-witnessed.
+    No retirement.'
+  contract: An entry removed before any accepted stage has the core's own exact first
+    mirror retired only by an authenticated removal stage with no predecessor; anything
+    else at the path stays the user's; a refusal moves, persists and voids nothing;
+    a removed entry's pending publication is never promoted or served without the
+    caller's decision. These stages apply to logical deletions committed before permanent
+    removal was enabled.
+  covers:
+  - project/biblios/**
+  - project/tests/test_unaccepted_removal.py
+  - project/tests/support.py
+  - project/tests/test_core.py
+  - project/pyproject.toml
+  - project/uv.lock
+  flake_rate: 0
+  id: unaccepted-removal
   kind: pytest
+  nearest_overlap: user-owned-mirrors retains displaced bytes of accepted mirrors;
+    no other family covers removal before acceptance.
+  oracle: 'Over temporary shelves with a caller that records first-mirror digests:
+    removal stage fields, outcome codes, retained file bytes, mirror bytes, pending
+    stages, promotion lists and search membership, including a forged grant row.'
+  replacement_lineage: []
+  risk_class: data-loss
   selectors:
   - project/tests/test_unaccepted_removal.py
   source_paths:
@@ -2371,29 +2407,7 @@ families:
   - project/tests/test_core.py
   - project/pyproject.toml
   - project/uv.lock
-  covers:
-  - project/biblios/**
-  - project/tests/test_unaccepted_removal.py
-  - project/tests/support.py
-  - project/tests/test_core.py
-  - project/pyproject.toml
-  - project/uv.lock
-  contract: An entry removed before any accepted stage has the core's own exact first
-    mirror retired only by an authenticated removal stage with no predecessor; anything
-    else at the path stays the user's; a refusal moves, persists and voids nothing;
-    a removed entry's pending publication is never promoted or served without the
-    caller's decision.
-  risk_class: data-loss
-  oracle: 'Over temporary shelves with a caller that records first-mirror digests:
-    removal stage fields, outcome codes, retained file bytes, mirror bytes, pending
-    stages, promotion lists and search membership, including a forged grant row.'
-  admission: 'As of 2026-11-12, indexing-core-publication: five new proofs, each red-witnessed.
-    No retirement.'
-  nearest_overlap: user-owned-mirrors retains displaced bytes of accepted mirrors;
-    no other family covers removal before acceptance.
   tier: changed
-  flake_rate: 0.0
-  replacement_lineage: []
 - id: per-hit-membership
   kind: pytest
   selectors:
@@ -2428,8 +2442,34 @@ families:
   tier: changed
   flake_rate: 0.0
   replacement_lineage: []
-- id: vector-acceleration
+- admission: 'As of 2026-11-19, palace-cache-exposure (operator direction relayed
+    by the factotum, 2026-11-19): twenty proofs, each red-witnessed. No retirement.'
+  contract: 'Opt-in exact vector acceleration at the bound seam: without an acceleration
+    object search is the released path and loads neither cache nor feed; with one,
+    single and stack search return the exact answer from memory through every Biblios
+    writer, report each shelf''s route, refuse or visibly fall back only for operational
+    unavailability, and fail closed with their own codes for authorization, divergence,
+    malformed feed state and other cache failures; feed writes go through the one
+    writer and keep an existing lineage; eviction needs no admission. Excision automatically
+    evicts the selected store. Repeat eviction on a retired binding is safe.'
+  covers:
+  - project/biblios/**
+  - project/tests/test_acceleration.py
+  - project/tests/acceleration_support.py
+  - project/tests/consumer_fixtures.py
+  - project/pyproject.toml
+  - project/uv.lock
+  flake_rate: 0
+  id: vector-acceleration
   kind: pytest
+  nearest_overlap: consumer-search proves strict exact search and its fences; this
+    family proves the opt-in cache's parity, visibility and refusals.
+  oracle: Paired exact and accelerated public searches over synthetic shelves with
+    a dense deterministic embedder (equal hits, evidence and stages; cached legs,
+    no oracle or fallback legs), typed ConsumerError codes and effects, feed state,
+    cache statistics and counters, and a child process's loaded modules.
+  replacement_lineage: []
+  risk_class: consumer-public-contract
   selectors:
   - project/tests/test_acceleration.py
   source_paths:
@@ -2439,32 +2479,7 @@ families:
   - project/tests/consumer_fixtures.py
   - project/pyproject.toml
   - project/uv.lock
-  covers:
-  - project/biblios/**
-  - project/tests/test_acceleration.py
-  - project/tests/acceleration_support.py
-  - project/tests/consumer_fixtures.py
-  - project/pyproject.toml
-  - project/uv.lock
-  contract: 'Opt-in exact vector acceleration at the bound seam: without an acceleration
-    object search is the released path and loads neither cache nor feed; with one,
-    single and stack search return the exact answer from memory through every Biblios
-    writer, report each shelf''s route, refuse or visibly fall back only for operational
-    unavailability, and fail closed with their own codes for authorization, divergence,
-    malformed feed state and other cache failures; feed writes go through the one
-    writer and keep an existing lineage; eviction needs no admission.'
-  risk_class: consumer-public-contract
-  oracle: Paired exact and accelerated public searches over synthetic shelves with
-    a dense deterministic embedder (equal hits, evidence and stages; cached legs,
-    no oracle or fallback legs), typed ConsumerError codes and effects, feed state,
-    cache statistics and counters, and a child process's loaded modules.
-  admission: 'As of 2026-11-19, palace-cache-exposure (operator direction relayed
-    by the factotum, 2026-11-19): twenty proofs, each red-witnessed. No retirement.'
-  nearest_overlap: consumer-search proves strict exact search and its fences; this
-    family proves the opt-in cache's parity, visibility and refusals.
   tier: changed
-  flake_rate: 0.0
-  replacement_lineage: []
 - id: release-worktrees
   kind: pytest
   selectors:
@@ -2487,22 +2502,8 @@ families:
   tier: changed
   flake_rate: 0.0
   replacement_lineage: []
-- id: distinct-sources
-  kind: pytest
-  selectors:
-  - project/tests/test_distinct.py
-  source_paths:
-  - project/biblios/**
-  - project/tests/test_distinct.py
-  - project/tests/consumer_fixtures.py
-  - project/pyproject.toml
-  - project/uv.lock
-  covers:
-  - project/biblios/**
-  - project/tests/test_distinct.py
-  - project/tests/consumer_fixtures.py
-  - project/pyproject.toml
-  - project/uv.lock
+- admission: 'As of 2026-11-21, distinct-source-results (operator authorization relayed
+    by the factotum, 2026-11-21): twenty-seven proofs, each red-witnessed. No retirement.'
   contract: 'One result per source at the bound seam: without the option search is
     unchanged; with it the search''s limit counts sources, the candidate input and
     the single rerank call are those of an ordinary search, a candidate heads a source
@@ -2511,15 +2512,65 @@ families:
     and withheld without refill when it changed, stacks keep per-shelf authority,
     acceleration returns the same answer, and consumer-key failures, cancellation
     and malformed requests are typed.'
-  risk_class: consumer-public-contract
+  covers:
+  - project/biblios/**
+  - project/tests/test_distinct.py
+  - project/tests/consumer_fixtures.py
+  - project/pyproject.toml
+  - project/uv.lock
+  flake_rate: 0
+  id: distinct-sources
+  kind: pytest
+  nearest_overlap: consumer-search proves strict chunk search and its fences; vector-acceleration
+    proves cache parity; this family proves distinct-source selection and assembly.
   oracle: 'Public bound searches over synthetic shelves with a scripted reranker that
     records each call''s exact texts: selected hits, DistinctReport counts, withheld
     categories and counts, stages, rerank and embedding call counts, typed ConsumerError
-    codes, and memory-served vector routes.'
-  admission: 'As of 2026-11-21, distinct-source-results (operator authorization relayed
-    by the factotum, 2026-11-21): twenty-seven proofs, each red-witnessed. No retirement.'
-  nearest_overlap: consumer-search proves strict chunk search and its fences; vector-acceleration
-    proves cache parity; this family proves distinct-source selection and assembly.
-  tier: changed
-  flake_rate: 0.0
+    codes, and memory-served vector routes. Include unverified and stale candidates
+    refused before scoring in the observed rejection counts.'
   replacement_lineage: []
+  risk_class: consumer-public-contract
+  selectors:
+  - project/tests/test_distinct.py
+  source_paths:
+  - project/biblios/**
+  - project/tests/test_distinct.py
+  - project/tests/consumer_fixtures.py
+  - project/pyproject.toml
+  - project/uv.lock
+  tier: changed
+- admission: Seven bounded cases exercise distinct data-loss and disclosure risks
+    under the operator's changed retention contract. Each uses one or two synthetic
+    local shelves and no network.
+  contract: Future removals permanently dispose of owned content on all supported
+    shelves. Edits and corrections suppress superseded values before provider dispatch
+    and on retries, then reclaim only proven old versions in recoverable batches.
+    Independent owners and unrelated retained history remain intact.
+  covers:
+  - project/biblios/**
+  - project/tests/test_cleanup.py
+  - project/tests/consumer_fixtures.py
+  - project/tests/support.py
+  - project/pyproject.toml
+  - project/uv.lock
+  flake_rate: 0
+  id: owned-data-excision
+  kind: pytest
+  nearest_overlap: consumer-history exercises explicit closure and recovery. The new
+    cases target automatic selection, short edits, shared historical versions and
+    unrequested background disposal.
+  oracle: Observe real disposable files and Castle operation states, inspect surviving
+    references and replay responses across cutovers, interrupt at commitment, refuse
+    unsafe links and compare provider attempts with the edits that authorize them.
+  replacement_lineage: []
+  risk_class: product-contract
+  selectors:
+  - project/tests/test_cleanup.py
+  source_paths:
+  - project/biblios/**
+  - project/tests/test_cleanup.py
+  - project/tests/consumer_fixtures.py
+  - project/tests/support.py
+  - project/pyproject.toml
+  - project/uv.lock
+  tier: changed

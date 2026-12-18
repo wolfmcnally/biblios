@@ -31,6 +31,7 @@ from castle.namespace import (
     read_namespace,
     recover_namespace,
 )
+from palace.index import compact_index
 from palace.index.core import delete_path
 from palace.writer_lock import writer_lock
 
@@ -153,7 +154,14 @@ def retained(
     def collect():
         found = _read(bound, "inventory-excision", {})
         view = bound._admit()
-        owners = {(d.owner_kind, d.owner_id, d.role, d.cas_id) for d in found.dependencies}
+        from biblios.cleanup import hidden
+
+        obsolete = hidden(bound._shelf, found)
+        owners = {
+            (d.owner_kind, d.owner_id, d.role, d.cas_id)
+            for d in found.dependencies
+            if d.owner_kind != "operation" or (d.owner_id, d.cas_id) not in obsolete
+        }
         owners.update(
             ("entry", row.entry.entry_id, "content", row.entry.cas_id)
             for row in found.entries
@@ -229,12 +237,16 @@ def _compile(binding: ShelfBinding, request: ExcisionRequest) -> MutationRequest
     )
 
 
-def _successor(binding: ShelfBinding, request: ExcisionRequest) -> ShelfBinding:
+def _successor(
+    binding: ShelfBinding, request: ExcisionRequest, *, recovery: bool = False
+) -> ShelfBinding:
     successor = replace(binding, castle_root=request.successor_root)
     successor.validate_paths()
-    if not request.successor_root.is_absolute() or request.successor_root.exists():
+    if not recovery and (request.successor_root.exists() or request.successor_root.is_symlink()):
         raise ConsumerError("successor-not-absent", stage="history")
-    return successor
+    # Castle admits the resolved store on the next cutover. Keep the exact
+    # caller spelling for replay, but return that canonical location for use.
+    return replace(successor, castle_root=request.successor_root.resolve())
 
 
 def preview(bound: BoundShelf, request: ExcisionRequest) -> ExcisionProposal:
@@ -287,6 +299,20 @@ def _refuse_selected_stages(binding: ShelfBinding, selected, contents, *, effect
             source = json.loads(bytes(canonical))["entry"]["source_cas_id"]
             if entry_id in entries or source in sources:
                 raise ConsumerError("stage-pending", stage="history", effect=effect)
+
+
+def _refuse_obsolete_stages(binding: ShelfBinding, pairs) -> None:
+    """Reclaim a shared source only for the entry that stopped using it."""
+    from biblios.derived import VOLATILE_NAME
+
+    volatile = binding.palace_root / VOLATILE_NAME
+    if not pairs or not volatile.is_file():
+        return
+    with closing(sqlite3.connect(volatile)) as conn:
+        for entry_id, canonical in conn.execute("SELECT entry_id,canonical FROM stages"):
+            source = json.loads(bytes(canonical))["entry"]["source_cas_id"]
+            if source in pairs.get(entry_id, ()):
+                raise ConsumerError("stage-pending", stage="history")
 
 
 def _dispose_stores(binding: ShelfBinding, selected, contents) -> None:
@@ -611,7 +637,7 @@ def _staged_names(canonical: bytes, entries: set[str], sources: set[str]) -> boo
         return any(needle in data for needle in _needles(entries, sources))
 
 
-def _scrub_identifiers(binding: ShelfBinding, selected, contents) -> None:
+def _scrub_identifiers(binding: ShelfBinding, selected, contents, receipts=()) -> None:
     """Remove the selected identifiers that the keyed disposal leaves, column by column:
     an unselected entry's record forgets a selected source; an accepted stage, a stage
     cancellation (its receipt and its chain), a grant, a creation intent or a curation
@@ -621,7 +647,7 @@ def _scrub_identifiers(binding: ShelfBinding, selected, contents) -> None:
     from biblios.derived import DERIVED_NAME, VOLATILE_NAME, transaction
 
     entries, sources = set(selected), set(contents)
-    if not entries and not sources:
+    if not entries and not sources and not receipts:
         return
     derived = binding.palace_root / DERIVED_NAME
     if derived.is_file():
@@ -677,6 +703,9 @@ def _scrub_identifiers(binding: ShelfBinding, selected, contents) -> None:
                         f"DELETE FROM creation_intents WHERE source_id IN ({marks})",
                         tuple(entries),
                     )
+                conn.executemany(
+                    "DELETE FROM curation_requests WHERE request_id=?", ((r[0],) for r in receipts)
+                )
                 needles = _needles(entries, sources)
                 for request_id, request in conn.execute(
                     "SELECT request_id, request FROM curation_requests"
@@ -752,17 +781,25 @@ def _finish(binding: ShelfBinding, document: dict, epoch_id: str):
     selected = document["entry_ids"]
     contents = document.get("content_ids", [])
     kept = tuple(sorted(set(_disposition(binding, document)) | set(document.get("kept", []))))
-    if kept and list(kept) != document.get("kept"):
+    if "cutover" not in document and kept and list(kept) != document.get("kept"):
         # Kept files name only unselected entries; recorded now so a recovery after the
         # scrub (which forgets their selected source) still reports them.
         save_checkpoint(_marker(binding), dict(document, kept=list(kept)), stage="history")
     _redact_ledgers(binding, selected)
     residue = _residue(binding, selected, contents)
-    _scrub_identifiers(binding, selected, contents)
-    residue += (("biblios.identifier-files", _identifier_residue(binding, selected, contents)),)
-    save_checkpoint(
-        _marker(binding), _completed_marker(document, epoch_id, residue, kept), stage="history"
-    )
+    _scrub_identifiers(binding, selected, contents, document.get("receipts", ()))
+    if "cutover" not in document:
+        from biblios import cleanup
+
+        # Explicit callers requested a whole-file disclosure report. For automatic
+        # cleanup only keyed residue proves ownership. Another file can legitimately
+        # quote a retired ID in its name, text, mirror or search terms.
+        residue += (("biblios.identifier-files", _identifier_residue(binding, selected, contents)),)
+
+        cleanup.external(binding, document)
+        save_checkpoint(
+            _marker(binding), _completed_marker(document, epoch_id, residue, kept), stage="history"
+        )
     return kept, residue
 
 
@@ -883,7 +920,7 @@ def _disposition(binding: ShelfBinding, document: dict) -> tuple[str, ...]:
     from biblios.mirrors import retained_files, retention_directory
 
     for entry_id in selected:
-        # Explicit excision is the one operation that removes an entry's mirror bodies,
+        # Excision of a selected entry removes all its mirror bodies,
         # including retained displaced versions.
         names = [entry_id + ".md", entry_id + ".partial"]
         names += [file.name for file in retained_files(binding.mirror_root, entry_id)]
@@ -904,8 +941,15 @@ def _disposition(binding: ShelfBinding, document: dict) -> tuple[str, ...]:
             )
         if records.exists():
             shutil.rmtree(records)
+    pairs = document.get("pairs", {})
+    _refuse_obsolete_stages(binding, pairs)
     recorded = _recorded_by_content(binding, document.get("retained_entries", []), contents)
+    for entry, old in pairs.items():
+        recorded.update(_recorded_by_content(binding, [entry], old))
     kept_live = _dispose_recorded_mirrors(binding, recorded)
+    from biblios.acceleration import evict_store
+
+    evict_store(binding.palace_root)
     database = binding.palace_root / "index" / "chunks.sqlite"
     if database.is_file():
         connection = sqlite3.connect(database)
@@ -919,23 +963,20 @@ def _disposition(binding: ShelfBinding, document: dict) -> tuple[str, ...]:
                     watch_root=str(binding.mirror_root.resolve()),
                     path_str=entry_id + ".md",
                 )
-            # An FTS5 delete only appends a tombstone: the selected words stay in the
-            # keyword index's segments, which VACUUM copies as live pages. Merging every
-            # segment drops them before the free pages are reclaimed.
-            with connection:
-                connection.execute("INSERT INTO chunks_fts(chunks_fts) VALUES('optimize')")
-            connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
-            if connection.execute("PRAGMA journal_mode=DELETE").fetchone()[0] != "delete":
-                raise ConsumerError(
-                    "checkpoint-failed", stage="history", effect="recovery-required"
-                )
-            # A live database must not retain selected names/body in SQLite free pages.
-            connection.execute("VACUUM")
+            compact_index(conn=connection)
         finally:
             connection.close()
     kept = _dispose_retained(binding, document.get("retained_entries", []), contents)
+    for entry, old in pairs.items():
+        kept += _dispose_retained(binding, [entry], old)
     _supersede_recorded(binding, recorded)
+    _dispose_versions(binding, pairs)
     _dispose_stores(binding, selected, contents)
+    if "cutover" in document:
+        # Local transitions have their own durable intent and never claim an external
+        # publication. Invalidate only the read-only checkpoint for the changed index.
+        (binding.palace_root / "consumer-readable.json").unlink(missing_ok=True)
+        return tuple(sorted({*kept, *kept_live}))
     # Checkpoints can contain source-derived material; the new epoch invalidates them.
     for directory in (binding.palace_root / "consumer-records", binding.scratch_root / "consumer"):
         if directory.is_symlink():
@@ -947,6 +988,28 @@ def _disposition(binding: ShelfBinding, document: dict) -> tuple[str, ...]:
     for name in ("watermark.json", "consumer-generation.json", "consumer-readable.json"):
         (binding.palace_root / name).unlink(missing_ok=True)
     return tuple(sorted({*kept, *kept_live}))
+
+
+def _dispose_versions(binding: ShelfBinding, pairs) -> None:
+    """Shared bytes still belong to other entries. Remove only obsolete conversions."""
+    from biblios.derived import DERIVED_NAME, transaction
+
+    database = binding.palace_root / DERIVED_NAME
+    if not pairs or not database.is_file():
+        return
+    with closing(sqlite3.connect(database, isolation_level=None)) as conn:
+        with transaction(conn):
+            for entry, old in pairs.items():
+                conn.executemany(
+                    "DELETE FROM checkpoints WHERE entry_id=? AND source_cas_id=?",
+                    ((entry, content) for content in old),
+                )
+                stage = conn.execute(
+                    "SELECT canonical FROM accepted_stages WHERE entry_id=?", (entry,)
+                ).fetchone()
+                if stage and _staged_names(stage[0], set(), set(old)):
+                    conn.execute("DELETE FROM accepted_stages WHERE entry_id=?", (entry,))
+        _compact(conn)
 
 
 def _recorded_by_content(binding: ShelfBinding, entries, contents) -> dict[str, object]:
@@ -1033,9 +1096,12 @@ def excise(
     *,
     control: CallControl = CallControl(),
 ) -> ExcisionResult:
+    from biblios import cleanup
+
+    cleanup._fixed_paths(bound.binding.root, bound.binding.palace_root)
     with (
         bound._writer("consumer excision", stage="history", control=control),
-        bound._shelf._handle.mutex,
+        bound._shelf._mutex,
     ):
         bound._admit(write=True)
         control.check("history")
@@ -1043,6 +1109,10 @@ def excise(
         proposed = preview(bound, request)
         if proposed.request != request:
             raise ConsumerError("closure-not-accepted", stage="history")
+        if bound._shelf._searches:
+            raise ConsumerError("reader-active", stage="history")
+        cleanup._check_artifacts(bound.binding)
+        cleanup._ready(bound.binding.palace_root, bound.binding.mirror_root)
         compiled = _compile(bound.binding, request)
         document = {
             "state": "pending",
@@ -1065,6 +1135,13 @@ def excise(
         _refuse_selected_stages(
             bound.binding, document["entry_ids"], document["content_ids"], effect="none"
         )
+        # A local directory must also find the successor of its first
+        # explicit purge, even if no ordinary replacement ran before it.
+        if cleanup._custody(bound._shelf) is None:
+            cleanup.enable(bound._shelf)
+        if bound._shelf.manifest.schema == cleanup.MANAGED_SCHEMA:
+            document["removed_entries"] = sorted(proposed.entry_ids)
+            document["receipts"] = cleanup.receipts(bound._shelf, request.selection.operation_ids)
         previous = _marker(bound.binding).read_bytes() if _marker(bound.binding).exists() else None
         save_checkpoint(_marker(bound.binding), document, stage="history")
         try:
@@ -1089,6 +1166,7 @@ def excise(
                 "excision-outcome-unknown", stage="history", effect="uncertain"
             ) from error
         bound._closed = True
+        bound._shelf.close()
         try:
             kept, residue = _finish(bound.binding, document, result.cas_binding.epoch_id)
         except Exception as error:
@@ -1112,8 +1190,7 @@ def recover_excision(
     """Explicit original roots/token only; no automatic open or predecessor fallback."""
     try:
         binding.validate_paths()
-        successor = replace(binding, castle_root=request.successor_root)
-        successor.validate_paths()
+        successor = _successor(binding, request, recovery=True)
         document = json.loads(_marker(binding).read_text())
         compiled = _compile(binding, request)
         digest = hashlib.sha256(canonical_bytes(asdict(compiled))).hexdigest()

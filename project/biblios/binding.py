@@ -110,14 +110,29 @@ class ShelfBinding:
             raise ConsumerError("artifact-outside-domain", stage="binding")
 
 
-def local_backend(binding: ShelfBinding) -> None:
+def local_backend(palace_root: Path) -> None:
     """Model injection alone does not constrain Palace's separate vector backend."""
     try:
-        selected = load_vector_backend_config(binding.palace_root)
+        selected = load_vector_backend_config(palace_root)
     except Exception as error:
         raise ConsumerError("backend-invalid", stage="binding") from error
     if selected.backend != BACKEND_SQLITE_VEC:
         raise ConsumerError("backend-not-admitted", stage="binding")
+
+
+def validate_disposition(palace_root: Path, epoch: str) -> None:
+    """A successor can be active in the ledger before the caller's disposition finishes."""
+    disposition = palace_root / "consumer-excision.json"
+    if disposition.exists():
+        try:
+            record = json.loads(disposition.read_text())
+            complete = record["state"] == "complete" and record["epoch_id"] == epoch
+        except Exception:
+            complete = False
+        if not complete:
+            raise ConsumerError(
+                "derived-recovery-required", stage="binding", effect="recovery-required"
+            )
 
 
 def validate_handle(binding: ShelfBinding, handle: NamespaceHandle) -> ShelfView:
@@ -141,18 +156,8 @@ def validate_handle(binding: ShelfBinding, handle: NamespaceHandle) -> ShelfView
             or (manifest.mode == "sealed" and binding.access != "read-only")
         ):
             raise ConsumerError("binding-mismatch", stage="binding")
-        local_backend(binding)
-        disposition = binding.palace_root / "consumer-excision.json"
-        if disposition.exists():
-            try:
-                record = json.loads(disposition.read_text())
-                complete = record["state"] == "complete" and record["epoch_id"] == info.cas.epoch_id
-            except Exception:
-                complete = False
-            if not complete:
-                raise ConsumerError(
-                    "derived-recovery-required", stage="binding", effect="recovery-required"
-                )
+        local_backend(binding.palace_root)
+        validate_disposition(binding.palace_root, info.cas.epoch_id)
         checkpoint_file = binding.palace_root / "consumer-readable.json"
         database = binding.palace_root / "index" / "chunks.sqlite"
         if checkpoint_file.is_file():
@@ -202,6 +207,9 @@ def bind_shelf(binding: ShelfBinding, handle: NamespaceHandle) -> BoundShelf:
             layout=binding,
             owns_handle=binding.ownership == "owned",
         )
+        from biblios.cleanup import resume
+
+        resume(shelf)
         return BoundShelf(binding, shelf)
     except Exception:
         if binding.ownership == "owned":
@@ -225,7 +233,7 @@ def open_bound_shelf(binding: ShelfBinding, session: AuthorizedSession) -> Bound
         raise ConsumerError("owned-binding-required", stage="binding")
     try:
         binding.validate_paths()
-        local_backend(binding)
+        local_backend(binding.palace_root)
         opener = open_namespace_readonly if binding.access == "read-only" else open_namespace
         handle = opener(binding.namespace_root, binding.castle_root, session)
     except ConsumerError:

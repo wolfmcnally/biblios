@@ -23,7 +23,13 @@ from biblios.curation import (
 )
 from biblios.history import ExcisionRequest, ExcisionSelection, SnapshotAction, recover_excision
 from biblios.testing import HashEmbedder, OverlapReranker
-from tests.consumer_fixtures import binding_from_document, consumer_fixture, identifier, inventory
+from tests.consumer_fixtures import (
+    binding_from_document,
+    consumer_fixture,
+    identifier,
+    inventory,
+    legacy_curate,
+)
 
 
 def test_retained_references_and_snapshot_keep_exact_old_bytes_after_deletion(
@@ -48,8 +54,9 @@ def test_retained_references_and_snapshot_keep_exact_old_bytes_after_deletion(
                 ReplaceContent(entry_id, b"new source bytes"),
             )
         )
-        fixture.bound.curate(
-            CurationRequest(identifier(), fixture.bound.view.revision, DeleteEntry(entry_id))
+        legacy_curate(
+            fixture.bound,
+            CurationRequest(identifier(), fixture.bound.view.revision, DeleteEntry(entry_id)),
         )
         with pytest.raises(ConsumerError) as refused:
             fixture.bound.read_retained(replace(reference, epoch_id=identifier()))
@@ -339,8 +346,9 @@ def test_shared_deleted_snapshot_and_name_only_closure_is_explicit(tmp_path: Pat
                 ReplaceContent(selected, b"other-deleted-version"),
             )
         )
-        fixture.bound.curate(
-            CurationRequest(identifier(), fixture.bound.view.revision, DeleteEntry(selected))
+        legacy_curate(
+            fixture.bound,
+            CurationRequest(identifier(), fixture.bound.view.revision, DeleteEntry(selected)),
         )
         name_only = create("name-only.txt", b"")
         survivor = create("surviving.txt", b"unselected exact survivor")

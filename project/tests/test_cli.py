@@ -443,6 +443,8 @@ def test_console_and_module_entrypoints(entrypoint):
         "move",
         "copy",
         "remove",
+        "cleanup-status",
+        "drain-cleanup",
         "ls",
         "stat",
         "tags",

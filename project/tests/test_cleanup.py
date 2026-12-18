@@ -1,0 +1,394 @@
+"""Irreversible removal, authenticated replacement and disposal of private content."""
+
+from __future__ import annotations
+
+import hashlib
+import os
+from dataclasses import replace
+
+from castle import cas
+from castle.namespace import MutationRequest, execute_namespace, namespace_operation
+from palace.index.pacing import WaitInterrupted, check_scope
+
+from biblios import cleanup, history, open_shelf, open_stack
+from biblios.control import ConsumerError
+from biblios.curation import (
+    CurationRequest,
+    DeleteEntry,
+    ImportFolder,
+    ImportItem,
+    ReplaceContent,
+    TakeSnapshot,
+)
+from biblios.testing import HashEmbedder, OverlapReranker
+from tests.consumer_fixtures import ADDED, consumer_fixture, identifier
+from tests.support import legacy_remove, make_shelf, make_shelves
+
+
+def test_history_of_an_independent_writer_survives_a_shared_edit(tmp_path):
+    """Only a superseding write of the same entry authorizes history reclamation."""
+    shelf, _ = make_shelf(tmp_path)
+    with shelf:
+        first = shelf.add("older.txt", b"iris quartz")
+        original = shelf.stat("older.txt").cas_id
+        # An independent Castle client changed and logically removed its entry.
+        # Only the old operation still owns the first value.
+        data = b"iris saffron"
+        content = "sha256:" + hashlib.sha256(data).hexdigest()
+        execute_namespace(
+            shelf._handle,
+            MutationRequest(
+                shelf._namespace_id,
+                shelf._cas,
+                shelf.revision,
+                identifier(),
+                "replace-content",
+                {"entry_id": first.entry_id, "content": {"cas_id": content, "size": len(data)}},
+            ),
+            {content: data},
+        )
+        legacy_remove(shelf, "older.txt")
+        shelf.add("active.txt", b"iris quartz")
+        shelf.update("active.txt", b"iris emerald")
+        shelf.drain_cleanup()
+        shelf.remove("active.txt")
+        assert (
+            namespace_operation(shelf._handle, first.operation_id).state,
+            cas.object_path(shelf.castle_root, original).is_file(),
+        ) == ("committed", True), "cleanup erased an independent historical owner"
+
+
+def test_rejected_write_does_not_retain_the_old_contents(tmp_path, monkeypatch):
+    """A name collision records a request without creating another owner."""
+    monkeypatch.setattr(cleanup, "_DELAY", 3600)
+    fixture = consumer_fixture(tmp_path)
+    try:
+        bound = fixture.reopen()
+        create = fixture.request(data=b"golden poppy")
+        entry = bound.curate(create).mutation.affected_entry_ids[0]
+        source = bound.resolve(entry).cas_id
+        prior = next(item for item in bound.retained() if item.cas_id == source)
+        try:
+            bound.curate(fixture.request(data=create.action.data))
+        except ConsumerError as error:
+            refused = error.code
+        else:
+            refused = None
+        bound.curate(
+            CurationRequest(identifier(), bound.view.revision, ReplaceContent(entry, b"blue flax"))
+        )
+        try:
+            bound.read_retained(prior)
+        except ConsumerError as error:
+            revoked = error.code
+        else:
+            revoked = None
+        assert (refused, revoked, bound.download(entry)) == (
+            "namespace-name-conflict",
+            "retained-reference-invalid",
+            b"blue flax",
+        ), "a rejected write kept superseded content readable"
+    finally:
+        fixture.close()
+
+
+def test_one_import_can_span_two_cleanup_batches(tmp_path, monkeypatch):
+    """One folder receipt can name files with different retirement schedules."""
+    monkeypatch.setattr(cleanup, "_BATCH", 1)
+    monkeypatch.setattr(cleanup, "_DELAY", 3600)
+    fixture = consumer_fixture(tmp_path)
+    try:
+        bound = fixture.reopen()
+        root = fixture.root_id
+        first, second = identifier(), identifier()
+        files = (
+            ImportItem(first, root, "one.txt", b"jasper", "text/plain", ADDED),
+            ImportItem(second, root, "two.txt", b"opal", "text/plain", ADDED),
+        )
+        bound.curate(CurationRequest(identifier(), bound.view.revision, ImportFolder(root, files)))
+        obsolete = {bound.resolve(item.entry_id).cas_id for item in files}
+        for entry, data in ((first, b"cobalt"), (second, b"onyx")):
+            bound.curate(
+                CurationRequest(identifier(), bound.view.revision, ReplaceContent(entry, data))
+            )
+        # The current versions must stay in the snapshot. Retiring a file
+        # only in an ownership preview must not withdraw that membership.
+        bound.curate(CurationRequest(identifier(), bound.view.revision, TakeSnapshot()))
+        exposed = {ref.cas_id for ref in bound.retained()} & obsolete
+        state = bound.drain_cleanup()
+        residue = {
+            cid for cid in obsolete if cas.object_path(bound.binding.castle_root, cid).exists()
+        }
+        members = [
+            {row["entry_id"] for row in snap.view.manifest["entries"] if row["cas_id"]}
+            for snap in bound.history_inventory().snapshots
+        ]
+        assert (
+            exposed,
+            state,
+            residue,
+            members,
+            bound.download(first),
+            bound.download(second),
+        ) == (
+            set(),
+            cleanup.CleanupStatus(),
+            set(),
+            [{first, second}],
+            b"cobalt",
+            b"onyx",
+        ), "one import stranded a retired version or discarded its sibling"
+    finally:
+        fixture.close()
+
+
+def test_repeated_values_recover_across_batches_without_resurrection(tmp_path, monkeypatch):
+    """Recovering one committed batch must preserve work queued for later batches."""
+    monkeypatch.setattr(cleanup, "_BATCH", 2)
+    monkeypatch.setattr(cleanup, "_DELAY", 3600)
+    shelf, _ = make_shelf(tmp_path)
+    with shelf:
+        start = shelf.add("note.txt", b"first")
+        for word in ("second", "third", "first", "last"):
+            shelf.update("note.txt", word.encode(), operation_id=word)
+        with monkeypatch.context() as patch:
+
+            def interrupted(*args):
+                raise OSError("cutover committed before disposition")
+
+            patch.setattr(history, "_finish", interrupted)
+            try:
+                shelf.drain_cleanup()
+            except ConsumerError as error:
+                failure = error.code
+            else:
+                failure = None
+    with open_shelf(shelf.root) as reopened:
+        pending = reopened.drain_cleanup().pending
+        again = reopened.update("note.txt", b"first", operation_id="first")
+        obsolete = [
+            word
+            for word in (b"first", b"second", b"third")
+            if cas.object_path(
+                reopened.castle_root, "sha256:" + hashlib.sha256(word).hexdigest()
+            ).exists()
+        ]
+        assert (failure, pending, again.redacted, reopened.download(start.entry_id), obsolete) == (
+            "cleanup-recovery-required",
+            0,
+            True,
+            b"last",
+            [],
+        ), "recovery lost the latest value or revived history"
+
+
+def test_snapshot_replacement_and_final_owner_bound_replay(tmp_path):
+    """Remove the snapshot member but preserve its sibling and the retry boundary."""
+    fixture = consumer_fixture(tmp_path)
+    try:
+        bound = fixture.reopen()
+        create = fixture.request(data=b"unique moonstone content")
+        first = bound.curate(create).mutation.affected_entry_ids[0]
+        second = bound.curate(
+            fixture.request("copy.txt", data=create.action.data)
+        ).mutation.affected_entry_ids[0]
+        content = bound.resolve(first).cas_id
+        snapshot = bound.curate(
+            CurationRequest(identifier(), bound.view.revision, TakeSnapshot())
+        ).mutation.snapshot
+        remove = CurationRequest(identifier(), bound.view.revision, DeleteEntry(first))
+        bound.curate(remove)
+        members = {e["entry_id"] for e in bound.snapshot(snapshot.snapshot_id).manifest["entries"]}
+        kept = bound.download(second)
+        bound.curate(CurationRequest(identifier(), bound.view.revision, DeleteEntry(second)))
+        replay = bound.curate(remove)
+        try:
+            bound.curate(replace(remove, action=DeleteEntry(second)))
+        except ConsumerError as error:
+            changed = error.code
+        else:
+            changed = None
+        assert (
+            first in members,
+            second in members,
+            kept,
+            replay.redacted,
+            changed,
+            bound.files(),
+            cas.object_path(bound.binding.castle_root, content).exists(),
+        ) == (False, True, create.action.data, True, "namespace-operation-conflict", (), False), (
+            "bound removal violated ownership or replay"
+        )
+    finally:
+        fixture.close()
+
+
+def test_interrupted_first_excision_blocks_directory_until_explicit_recovery(tmp_path, monkeypatch):
+    """The first bound purge on an old directory can switch stores before it finishes."""
+    from castle.namespace_environment import LocalSession
+
+    fixture = consumer_fixture(tmp_path)
+    try:
+        bound = fixture.reopen()
+        layout = bound.binding
+        entry = bound.curate(fixture.request()).mutation.affected_entry_ids[0]
+        kept = bound.curate(
+            fixture.request("other.txt", b"winter ash")
+        ).mutation.affected_entry_ids[0]
+        active = layout.root / "next-store"
+        selection = history.ExcisionSelection((bound.resolve(entry).cas_id,), (entry,))
+        request = bound.preview_excision(
+            history.ExcisionRequest(identifier(), bound.view.revision, selection, (), active)
+        ).request
+        settle = cleanup.external
+
+        def interrupted(*args):
+            settle(*args)
+            raise OSError("stopped after recording the successor")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(cleanup, "external", interrupted)
+            try:
+                bound.excise(request)
+            except ConsumerError as error:
+                failure = error.code
+            else:
+                failure = None
+        try:
+            with open_shelf(layout.root):
+                blocked = None
+        except ConsumerError as error:
+            blocked = error.code
+        session = LocalSession(
+            layout.namespace_root, layout.castle_root, layout.root / "namespace.lock"
+        )
+        history.recover_excision(layout, session, request)
+        with open_shelf(layout.root) as current:
+            assert (failure, blocked, current.castle_root, current.download(kept)) == (
+                "derived-recovery-required",
+                "derived-recovery-required",
+                active,
+                b"winter ash",
+            ), "directory served an incomplete cutover or lost the active successor"
+    finally:
+        fixture.close()
+
+
+def test_linked_index_refuses_before_cutover(tmp_path):
+    """A second name can bypass path-based writer locks and alias an independent copy."""
+    shelf, settings = make_shelf(tmp_path)
+    with shelf:
+        added = shelf.add("file.txt", b"indigo coral")
+        shelf.reconcile(settings, embedder=HashEmbedder())
+        alias = tmp_path / "another-name.sqlite"
+        os.link(shelf.chunks_db, alias)
+        before = alias.read_bytes()
+        try:
+            shelf.remove("file.txt")
+        except ConsumerError as error:
+            result = error.code, error.effect
+        else:
+            result = None
+        assert (result, shelf.revision, alias.read_bytes() == before, shelf._closed) == (
+            ("artifact-outside-domain", "none"),
+            added.revision_after,
+            True,
+            False,
+        ), "linked index admitted a destructive transition"
+
+
+def test_only_current_text_reaches_a_union_rerank_and_its_retry(tmp_path, monkeypatch):
+    """The first provider sees no retired version. A late correction cancels a retry."""
+    monkeypatch.setattr(cleanup, "_DELAY", 3600)
+    (a, b), settings = make_shelves(tmp_path, ["first", "second"])
+    sent = []
+    with a, b:
+        a.add("old.txt", b"waterfall sunset")
+        b.add("valid.txt", b"waterfall starlight")
+        for shelf in (a, b):
+            shelf.reconcile(settings, embedder=HashEmbedder())
+        a.update("old.txt", b"waterfall dawning")
+
+        class Correcting(OverlapReranker):
+            def score(self, query, texts):
+                sent.append(" ".join(texts))
+                b.update("valid.txt", b"waterfall moonrise")
+                try:
+                    check_scope()
+                except WaitInterrupted:
+                    pass
+                else:
+                    sent.append(" ".join(texts))
+                return super().score(query, texts)
+
+        result = open_stack([a, b]).search(
+            "waterfall", embedder=HashEmbedder(), reranker=Correcting()
+        )
+        assert (len(sent), "sunset" in str(sent), "starlight" in str(sent), result.hits) == (
+            1,
+            False,
+            True,
+            (),
+        ), "superseded text survived the provider boundary"
+
+
+def test_removal_erases_owned_files_and_sqlite_payloads(tmp_path):
+    """Check every file after close, including the retained mirror and free SQLite pages."""
+    shelf, settings = make_shelf(tmp_path)
+    with shelf:
+        embedder = HashEmbedder()
+        removed = shelf.add("private.txt", b"nightjar observatory")
+        # An independent document may cite an entry. The literal UUID there is not
+        # a managed reference or a reason to seal off the entire surviving shelf.
+        citation = f"evergreen lighthouse {removed.entry_id}"
+        shelf.add("independent.txt", citation.encode())
+        shelf.reconcile(settings, embedder=embedder)
+        shelf.update("private.txt", b"chaffinch conservatory")
+        shelf.reconcile(settings, embedder=embedder)
+        shelf.remove("private.txt")
+    with open_shelf(shelf.root) as reopened:
+        survivor = reopened.search("evergreen", embedder=embedder, rerank=False)
+    residue = [
+        path.relative_to(shelf.root)
+        for path in shelf.root.rglob("*")
+        if path.is_file() and any(key in path.read_bytes() for key in (b"nightjar", b"chaffinch"))
+    ]
+    assert (
+        residue,
+        {item.path for item in survivor.hits},
+        any(citation in hit.chunk for hit in survivor.hits),
+    ) == ([], {"independent.txt"}, True), (
+        "reopened shelf leaked a version or lost an independent hit"
+    )
+
+
+def test_embedding_stops_between_slices_and_before_a_physical_retry(tmp_path, monkeypatch):
+    """An edit from the first response supersedes the rest of the document."""
+    from biblios import core
+
+    monkeypatch.setattr(core, "EMBED_SLICE", 1)
+    monkeypatch.setattr(cleanup, "_DELAY", 3600)
+    shelf, settings = make_shelf(tmp_path)
+    with shelf:
+        entry = shelf.add("log.md", b"# Port\n\nSandbar.\n\n# Route\n\nShallows.")
+        sends = []
+
+        class Correcting(HashEmbedder):
+            def embed(self, texts):
+                sends.append(tuple(texts))
+                if len(sends) == 1:
+                    shelf.update("log.md", b"# Weather\n\nSnow.")
+                    try:
+                        check_scope()
+                    except WaitInterrupted:
+                        pass
+                    else:
+                        sends.append(tuple(texts))
+                return super().embed(texts)
+
+        result = shelf.reconcile(settings, embedder=Correcting())
+        assert (len(sends), result.accepted, shelf.download(entry.entry_id)) == (
+            1,
+            (),
+            b"# Weather\n\nSnow.",
+        ), "a retired embedding batch was sent or published"

@@ -1,6 +1,6 @@
 # Get Started
 
-This guide sets up Biblios's library and CLI from a checkout. You need Git and [uv](https://docs.astral.sh/uv/); uv installs the pinned Python 3.12 runtime itself. The checkout targets experimental 0.7.3. Python 3.12 and 3.13 are supported; macOS and Linux have been exercised, and Windows is unqualified. No AI coding harness is needed to use the tool. MCP is not included.
+This guide sets up Biblios's library and CLI from a checkout. You need Git and [uv](https://docs.astral.sh/uv/); uv installs the pinned Python 3.12 runtime itself. The checkout changes removal and replacement for existing shelves. Read [Curation](shelves_and_stacks.md#curation) before updating. Python 3.12 and 3.13 are supported; macOS and Linux have been exercised, and Windows is unqualified. No AI coding harness is needed to use the tool. MCP is not included.
 
 ## Set up the environment
 
@@ -91,7 +91,7 @@ for hit in result.hits:
 print(result.indexing)  # the shelf ids still catching up, if any
 ```
 
-The stack demo builds two shelves from two folders, drives each one's `reconcile` from a thread of its own, prints the status table while they catch up, and takes commands for searching, adding and removing while the indexes lag:
+The stack demo builds two shelves from two folders. It drives each shelf’s `reconcile` from a separate thread, prints progress and accepts search, add and remove commands as the indexes catch up. Use disposable directories. Removal permanently erases the selected copy from the demonstration shelf.
 
 ```sh
 ./bin/python project/examples/stack_demo.py /tmp/biblios-stack ~/Documents/folder-a ~/Documents/folder-b

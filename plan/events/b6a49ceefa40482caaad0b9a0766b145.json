@@ -1,0 +1,15 @@
+{
+  "acceptance": {
+    "path": ".kickoff/runs/6a2b004a256df39c31c2b13058fbd4f3/closure.json",
+    "sha256": "6b47e0fe6961450e72920d7e5ce9ec14839289cc4d3ba52a5e9887ab19eb6a81"
+  },
+  "claim": "folded:7a6b69b14e0c86e10c8cffbfa77b78c9bbe6fe1eee2bab63fe3211c16af915ed",
+  "from": "in-progress",
+  "id": "b6a49ceefa40482caaad0b9a0766b145",
+  "owner": "stable-maintainer",
+  "phase": "owned-data-excision",
+  "previous": "ebd48ec0ac864f36bc920a7132858bee",
+  "reason": "Validated compatibility, irreversible ownership boundaries, recovery, provider suppression and every affected proof. Deployment and backup custody remain with the operator.",
+  "state": "completed",
+  "writer": "stable-maintainer"
+}

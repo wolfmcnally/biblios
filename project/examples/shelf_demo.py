@@ -4,10 +4,10 @@ Usage, from the repository root::
 
     ./bin/python project/examples/shelf_demo.py DIRECTORY FILE [FILE ...]
 
-DIRECTORY must not exist yet or must be empty. The script writes a settings file beside the
-shelf, converts the files with Drawbridge's fidelity path, and indexes them with the
-deterministic stand-in embedder from ``biblios.testing``, so nothing contacts a service.
-That embedder has no retrieval quality; a real shelf declares a real embedder.
+Use a new or empty DIRECTORY. The script writes settings beside a demonstration shelf.
+It converts files through Drawbridge and indexes them with a deterministic stand-in.
+If two files convert, the script permanently removes one from the shelf. Input files
+remain untouched. No service is contacted. The stand-in has no retrieval quality.
 """
 
 from __future__ import annotations
@@ -15,8 +15,6 @@ from __future__ import annotations
 import re
 import sys
 from pathlib import Path
-
-from castle import cas
 
 from biblios import DuplicateContentError, Entry, init_shelf, load_settings
 from biblios.testing import HashEmbedder, OverlapReranker
@@ -96,10 +94,8 @@ def main(argv: list[str]) -> int:
         if len(converted) > 1:
             victim = converted[1]
             shelf.remove(victim.path)
-            print(f"\nremoved {victim.path}")
-            assert victim.cas_id is not None
-            kept = cas.require_object(shelf.castle_root, victim.cas_id).read_bytes()
-            print(f"its {len(kept)} bytes remain in castle/")
+            print(f"\npermanently removed {victim.path} from the demonstration shelf")
+            print(f"cleanup {shelf.cleanup_status()}")
             still = shelf.search(query, embedder=embedder, reranker=reranker)
             print(f"search still answers {len(still.hits)} hit(s); withheld={still.withheld}")
         print(f"verify: {shelf.verify()}")

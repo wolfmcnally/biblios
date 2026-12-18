@@ -31,7 +31,7 @@ from biblios.curation import CurationRequest, DeleteEntry, ReplaceContent
 from biblios.history import ExcisionRequest, ExcisionSelection
 from biblios.testing import OverlapReranker
 from tests.acceleration_support import QUERY, DenseEmbedder
-from tests.consumer_fixtures import consumer_fixture, identifier
+from tests.consumer_fixtures import consumer_fixture, identifier, legacy_curate
 
 TEXTS = (
     b"Lighthouse lens tide and harbour maintenance.",
@@ -173,8 +173,9 @@ def test_accelerated_search_matches_exact_search_through_every_writer(
         )
         _reconcile(first)
         check("replacing an entry's content")
-        first.bound.curate(
-            CurationRequest(identifier(), first.bound.view.revision, DeleteEntry(added))
+        legacy_curate(
+            first.bound,
+            CurationRequest(identifier(), first.bound.view.revision, DeleteEntry(added)),
         )
         _reconcile(first)
         check("deleting an entry")
@@ -210,15 +211,15 @@ def _excise_first(fixture):
 
 
 def test_an_excised_shelf_can_be_evicted_through_its_retired_binding(tmp_path: Path) -> None:
-    """Failure mode: eviction needs admission, so the binding an excision retired (the
-    one a consumer holds when it learns of the excision) cannot release the vectors the
-    process still holds."""
+    """Excision must wipe the cached vectors itself. A second eviction through the
+    retired binding remains safe and reports there was nothing left to evict."""
     fixture = _shelf(tmp_path)
     acceleration = VectorAcceleration(budget_bytes=BUDGET, on_unavailable="refuse")
     try:
         _search(fixture.bound, acceleration)
+        before = acceleration.stats()
         retired = _excise_first(fixture)
-        resident, before = _resident(acceleration), acceleration.stats()
+        resident = _resident(acceleration)
         evicted, after = acceleration.evict(retired), acceleration.stats()
         assert (
             resident,
@@ -226,11 +227,11 @@ def test_an_excised_shelf_can_be_evicted_through_its_retired_binding(tmp_path: P
             _resident(acceleration),
             (after.live_bytes, after.pooled_bytes, after.owned_bytes),
         ) == (
-            {fixture.binding.shelf_id},
-            True,
+            set(),
+            False,
             set(),
             (0, before.live_bytes, before.owned_bytes),
-        ), "the retired binding could not evict, or eviction's memory movement differs"
+        ), "excision left resident vectors or a second eviction changed ownership"
     finally:
         fixture.close()
 

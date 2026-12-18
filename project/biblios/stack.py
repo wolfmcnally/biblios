@@ -23,10 +23,12 @@ from palace.index.embedder import Embedder
 from palace.index.embedder_config import embedder_config_path, identity_for, load_embedder_config
 from palace.rerank import Reranker, RerankStatus
 
+from biblios.binding import local_backend
+from biblios.control import CallControl
 from biblios.entries import Entry
 from biblios.errors import BibliosError, MixedIdentityError, UndeclaredEmbedderError
 from biblios.progress import IndexStatus, index_status
-from biblios.search import Hit, Page, ServedStage, Withheld, _distinct_report, _routes
+from biblios.search import Hit, Page, ServedStage, Withheld, _distinct_report, _execute, _routes
 from biblios.shelf import Shelf
 
 if TYPE_CHECKING:
@@ -103,12 +105,15 @@ class Stack:
         strict: bool = False,
         _vector_cache: VectorCache | None = None,
         _distinct: DistinctSources | None = None,
+        _control: CallControl | None = None,
     ) -> StackResult:
         """Search the built members through Palace's multi-store search, one rerank over
         the union, naming every member whose index is still catching up.
 
         ``_vector_cache`` and ``_distinct`` are internal to the bound seam
         (:meth:`BoundStack.search`); an unbuilt member is not searched and has no route."""
+        for shelf in self._shelves:
+            local_backend(shelf.palace_store)
         status = self.status()
         indexing = tuple(
             shelf.shelf_id for shelf in self._shelves if status[shelf.shelf_id].lagging
@@ -138,91 +143,37 @@ class Stack:
             injected_reranker=reranker is not None,
             evidence=True,
         )
-        if _distinct is not None:
-            return self._search_distinct(
-                prepared, reranker, _vector_cache, _distinct, limit, indexing, status
-            )
-        found = multistore.execute_prepared(prepared, reranker=reranker, vector_cache=_vector_cache)
-        from biblios.search import _ServingCheck
-
-        checks = {shelf.shelf_id: _ServingCheck(shelf) for shelf in built}
-        hits: list[Hit] = []
-        try:
-            evidence = found.evidence or ()
-            for index, store_hit in enumerate(found.hits):
-                shelf = self._by_store[Path(store_hit.store).resolve()]
-                served = checks[shelf.shelf_id].hit(
-                    store_hit.hit,
-                    found.status,
-                    evidence[index] if index < len(evidence) else None,
-                )
-                if served is not None:
-                    hits.append(served)
-            withheld = tuple(item for check in checks.values() for item in check.withheld())
-            observed = {
-                shelf_id: check.observations()
-                for shelf_id, check in checks.items()
-                if check.observations()
-            }
-            stages = tuple(item for check in checks.values() for item in check.stages())
-        finally:
-            for check in checks.values():
-                check.close()
-        return StackResult(
-            hits=tuple(hits),
-            rerank_status=found.status,
-            withheld=withheld,
-            stages=stages,
-            indexing=indexing,
-            status=status,
-            observations=observed,
-            vector_routes=_routes(found.vector_cache, lambda store: self._by_store[store].shelf_id),
-        )
-
-    def _search_distinct(self, prepared, reranker, vector_cache, distinct, limit, indexing, status):
-        """One result per source over the union, each member under its own authority."""
-        from palace.prepared import DistinctResults
-
-        from biblios.distinct import _Selection
 
         def locate(store_hit):
             store = Path(store_hit.store).resolve()
             return self._by_store[store], store_hit.hit, (store, store_hit.hit.chunk_id)
 
-        selection = _Selection(distinct, locate)
-        try:
-            found = multistore.execute_prepared(
-                prepared,
-                reranker=reranker,
-                vector_cache=vector_cache,
-                distinct=DistinctResults(selection.key, limit),
-            )
-            answered = selection.assemble(found.hits, found.status)
-            # Member order, as an ordinary stack search reports them.
-            checks = {
-                shelf.shelf_id: selection.checks[shelf.shelf_id]
-                for shelf in self._shelves
-                if shelf.shelf_id in selection.checks
-            }
-            return StackResult(
-                hits=tuple(answered),
-                rerank_status=found.status,
-                withheld=tuple(item for check in checks.values() for item in check.withheld()),
-                stages=tuple(item for check in checks.values() for item in check.stages()),
-                indexing=indexing,
-                status=status,
-                observations={
-                    shelf_id: check.observations()
-                    for shelf_id, check in checks.items()
-                    if check.observations()
-                },
-                vector_routes=_routes(
-                    found.vector_cache, lambda store: self._by_store[store].shelf_id
-                ),
-                distinct=_distinct_report(found.distinct, len(answered), limit),
-            )
-        finally:
-            selection.close()
+        found, hits, checks, report = _execute(
+            built,
+            prepared,
+            multistore.execute_prepared,
+            locate,
+            reranker,
+            _vector_cache,
+            _distinct,
+            limit,
+            _control,
+        )
+        return StackResult(
+            hits=hits,
+            rerank_status=found.status,
+            withheld=tuple(item for check in checks.values() for item in check.withheld()),
+            stages=tuple(item for check in checks.values() for item in check.stages()),
+            indexing=indexing,
+            status=status,
+            observations={
+                shelf_id: check.observations()
+                for shelf_id, check in checks.items()
+                if check.observations()
+            },
+            vector_routes=_routes(found.vector_cache, lambda store: self._by_store[store].shelf_id),
+            distinct=report,
+        )
 
     def resolve(self, shelf_id: str, entry_id: str) -> Entry:
         return self.shelf(shelf_id).resolve(entry_id)

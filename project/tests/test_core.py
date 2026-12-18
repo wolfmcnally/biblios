@@ -14,7 +14,7 @@ from biblios.core import BringCurrentRequest, StageRefused, bring_current
 from biblios.pipeline import ConsumerPipeline
 from biblios.representation import default_policy, drawbridge_converter, envelope_renderer
 from biblios.testing import HashEmbedder, OverlapReranker
-from tests.support import make_shelf
+from tests.support import legacy_remove, make_shelf
 
 
 @pytest.fixture
@@ -87,7 +87,7 @@ def test_copy_gets_one_first_mirror_and_removal_retires_only_with_its_grant(shel
     new_id = next(item for item in copied.affected_entry_ids if item != source)
     assert _paths(shelf.reconcile(settings, embedder=embedder))[new_id] == "searchable"
     assert shelf.mirror_path(new_id).is_file()
-    shelf.remove("notes/a.md")
+    legacy_remove(shelf, "notes/a.md")
     removed = shelf.reconcile(settings, embedder=embedder)
     assert _paths(removed) == {source: "removed"}
     assert not shelf.mirror_path(source).exists()
@@ -223,7 +223,7 @@ def test_without_a_record_replay_is_exact_or_refuses_an_ambiguous_root(shelf):
     shelf.mkdir("old")
     shelf.add("old/c.md", b"# C\n\ngone\n")
     shelf.add("old/d.md", b"# D\n\nalso gone\n")
-    removed = shelf.remove("old", operation_id="remove-old")
+    removed = legacy_remove(shelf, "old", operation_id="remove-old")
     assert len(copied.affected_entry_ids) > 1 and len(removed.affected_entry_ids) > 1
     conn = _volatile(shelf)
     conn.execute("DELETE FROM curation_requests")
@@ -769,7 +769,7 @@ def test_a_lost_unconverted_or_removal_acceptance_is_re_presented_exactly(shelf,
         first = _bring(shelf, settings, embedder, entry_id, holding)
         holding.head.update(stage.stage_sha256 for stage in first.accepted)
         assert _bring(shelf, settings, embedder, entry_id, holding).accepted == ()
-        shelf.remove("notes/a.md")
+        legacy_remove(shelf, "notes/a.md")
     expected = "unconverted" if kind == "unconverted" else "removed"
     lost = _bring(shelf, settings, embedder, entry_id, holding)  # never recorded
     [accepted] = lost.accepted
@@ -1378,8 +1378,11 @@ def _castle_counts(tmp_path: Path, n: int, monkeypatch) -> tuple[dict, dict, dic
     with shelf:
         shelf.mkdir("notes")
         embedder = HashEmbedder()
+        # Nineteen matches plus the new entry fill the scoring pool exactly.
+        # Random ties among non-matching filenames would vary the distinct owners.
         for index in range(n):
-            shelf.add(f"notes/{index}.md", f"# {index}\n\nharbour log {index}\n".encode())
+            term = "lighthouse" if index < 19 else "harbour"
+            shelf.add(f"notes/{index}.md", f"# {index}\n\n{term} log {index}\n".encode())
         shelf.reconcile(settings, embedder=embedder)
         shelf.add("notes/new.md", b"# New\n\nlighthouse keepers\n")
         changed = measured(lambda: shelf.reconcile(settings, embedder=embedder))

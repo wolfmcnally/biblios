@@ -166,6 +166,11 @@ class CurationResult:
     observation: Observation
     replayed: bool
 
+    @property
+    def redacted(self) -> bool:
+        """An excised operation has no payload or affected identities on replay."""
+        return self.replayed and self.mutation.request_fingerprint is None
+
 
 def stable_id(namespace_id: str, operation_id: str, position: str) -> str:
     """Stable v4-shaped reserved identity, as required by Castle's UUID grammar."""
@@ -392,8 +397,10 @@ def execute(
     observer: Callable[[Observation], None] | None = None,
 ) -> CurationResult:
     """Serialize fresh revision admission and durable replay through one coordinator."""
-    handle = bound._shelf._handle
-    with handle.mutex:
+    from biblios import cleanup
+
+    with cleanup.locked(bound._shelf, control, "curation"):
+        handle = bound._shelf._handle
         bound._admit(write=True)
         control.check("curation")
         dispatched = False
@@ -427,25 +434,39 @@ def execute(
                         or any((entry.size or 0) > limits.file_bytes for entry in files)
                     ):
                         raise ConsumerError("inventory-limit", stage="curation")
-            volatile = None
-            if not replayed:
-                intents = creation_intents(compiled.kind, compiled.args, bound._shelf._live())
-                if intents:
-                    from biblios.derived import VolatileStore
+            if saved.state == "retired":
+                result = cleanup.replay(bound._shelf, request.operation_id, compiled)
+                sources = {}
+            elif not replayed and compiled.kind in (
+                "delete-entry",
+                "delete-subtree",
+                "delete-snapshot",
+            ):
+                result = cleanup.remove(bound._shelf, compiled)
+            else:
+                if saved.result is not None:
+                    compiled = replace(compiled, expected_cas=saved.result.cas_binding)
+                if not replayed:
+                    cleanup.queue(bound._shelf, compiled)
+                volatile = None
+                if not replayed:
+                    intents = creation_intents(compiled.kind, compiled.args, bound._shelf._live())
+                    if intents:
+                        from biblios.derived import VolatileStore
 
-                    # Written inside this mutex hold, before Castle is called.
-                    volatile = VolatileStore(bound.binding.palace_root)
-                    volatile.record_intents(
-                        compiled.operation_id, request.expected_revision, intents
-                    )
-            dispatched = True
-            try:
-                result = execute_namespace(handle, compiled, sources)
-                if volatile is not None:
-                    volatile.grant(compiled.operation_id, result)
-            finally:
-                if volatile is not None:
-                    volatile.close()
+                        # Written inside this mutex hold, before Castle is called.
+                        volatile = VolatileStore(bound.binding.palace_root)
+                        volatile.record_intents(
+                            compiled.operation_id, request.expected_revision, intents
+                        )
+                dispatched = True
+                try:
+                    result = execute_namespace(handle, compiled, sources)
+                    if volatile is not None:
+                        volatile.grant(compiled.operation_id, result)
+                finally:
+                    if volatile is not None:
+                        volatile.close()
         except ConsumerError:
             raise
         except NamespaceError as error:

@@ -31,11 +31,18 @@ def _parser() -> argparse.ArgumentParser:
         "init": "Create a shelf with an explicit configuration",
         "add": "Store a file's exact bytes at a namespace path",
         "mkdir": "Create a namespace directory",
-        "update": "Replace a file's bytes, preserving its entry id",
+        "update": (
+            "Replace bytes and keep the entry ID. This queues permanent cleanup even on older "
+            "shelves. Check cleanup-status and use drain-cleanup to finish after short commands."
+        ),
         "rename": "Rename an entry",
         "move": "Move an entry to a full destination path",
         "copy": "Copy an entry to a full destination path",
-        "remove": "Logically remove an entry; stored bytes remain",
+        "remove": (
+            "Permanently erase an entry, its history and last-owned bytes, even on older shelves. "
+            "If historical or snapshot members block removal, review them with the bound library "
+            "before proceeding. See the adoption guide."
+        ),
         "ls": "List a namespace directory",
         "stat": "Inspect an entry at its current path",
         "tags": "Read a file's tags",
@@ -43,6 +50,8 @@ def _parser() -> argparse.ArgumentParser:
         "reconcile": "Bring mirrors and index up to date, reporting progress",
         "grant": "Grant a never-converted entry its first mirror (explicit first ingestion)",
         "status": "Report index lag, revisions and maintained counts",
+        "cleanup-status": "Report obsolete versions awaiting disposal and cleanup errors",
+        "drain-cleanup": "Permanently reclaim unneeded versions now",
         "verify": "Verify the shelf and, when sealed, its seal",
         "verify-seal": "Verify a sealed artifact's recorded digests",
         "seal": "Make a current shelf a portable read-only artifact",
@@ -166,7 +175,16 @@ def _invoke(args: argparse.Namespace, resources: ExitStack) -> Any:
         case "mkdir" | "remove":
             return getattr(shelf, name)(args.path, operation_id=args.operation_id)
         case "update":
-            return shelf.update(args.path, args.file.read_bytes(), operation_id=args.operation_id)
+            result = shelf.update(args.path, args.file.read_bytes(), operation_id=args.operation_id)
+            if not args.json and sys.stderr.isatty():
+                pending = shelf.cleanup_status().pending
+                if pending:
+                    print(
+                        f"Edits awaiting permanent cleanup: {pending}. "
+                        "Use cleanup-status to inspect or drain-cleanup to finish.",
+                        file=sys.stderr,
+                    )
+            return result
         case "rename":
             return shelf.rename(args.path, args.name, operation_id=args.operation_id)
         case "move" | "copy":
@@ -179,6 +197,10 @@ def _invoke(args: argparse.Namespace, resources: ExitStack) -> Any:
                 args.tag,
                 dates={} if args.clear_dates else None if args.date is None else dict(args.date),
             )
+        case "cleanup-status":
+            return shelf.cleanup_status()
+        case "drain-cleanup":
+            return shelf.drain_cleanup()
         case "status":
             return shelf.index_status()
         case "grant":

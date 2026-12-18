@@ -1,6 +1,6 @@
 # Consumer Adoption
 
-The experimental 0.7.3 library can operate a shelf inside storage and provider lifetimes owned by another application. This lane adds no CLI or MCP command and no security boundary. Applications retain authorization, encryption, audit and publication decisions.
+The Biblios library can operate a shelf inside storage and provider lifetimes owned by another application. This lane adds no CLI or MCP command and no security boundary. Applications retain authorization, encryption, audit and publication decisions.
 
 ## Choose the binding and lifetime
 
@@ -24,9 +24,9 @@ Strict search returns no degraded answer after provider/storage failure. A stack
 
 The caller supplies `ConsumerPipeline` with conversion, rendering, an exact embedding-input view, an explicit policy and a document embedder. Declare the matching Palace representation for an empty index before starting; old breadcrumb vectors are never relabeled. `literal_inputs` is an optional explicit view of each exact chunk body, including its heading. Converted-body reuse across filenames requires the caller's explicit `reuse_converted_body=True` policy.
 
-Capture one completed donor view and nominate it for a destination. Same-shelf identity, live source, policy, ordered actual input digests and the committed donor view must agree. Missing or incompatible donors use ordinary work; stale or corrupt admission evidence refuses. Every destination filename is freshly embedded, even when names match. Destination rows remain independent after donor deletion.
+Capture one completed donor view and nominate it for a destination. Same-shelf identity, live source, policy, ordered actual input digests and the committed donor view must agree. Missing or incompatible donors use ordinary work; stale or corrupt admission evidence refuses. The filename vector can also be reused when its complete embedding input matches. Destination rows remain independent after donor deletion.
 
-Completed provider results and actual index commits survive restart. An uncertain dispatch requires explicit reconciliation and retry; a completed replay validates the real destination instead of silently repairing changed state. `pipeline.finish` removes obsolete index members and validates the watermark after all current entries finish. The writer's separate `checkpoint` prepares dynamic read-only access. Source distributions include a runnable `examples/consumer_binding.py` example with deterministic local providers.
+Completed provider results and actual index commits survive restart. An uncertain dispatch requires explicit reconciliation and retry; a completed replay validates the real destination instead of silently repairing changed state. `bring_current` removes obsolete index members and advances the watermark as entries settle. The writer's separate `checkpoint` prepares dynamic read-only access. Source distributions include a runnable `examples/consumer_binding.py` example with deterministic local providers.
 
 ## Handle provider throttling
 
@@ -52,8 +52,12 @@ Keep the original operation after refusal. A successfully rolled-back publicatio
 
 ## Coordinate history and cutover
 
-Finite retained-content references and snapshots preserve exact replaced/deleted source bytes without adding history to current search. Explicit excision requires complete content, entry, operation and snapshot closure, including shared owners. Metadata-only redaction leaves surviving files downloadable without inventing new metadata.
+**A successful `DeleteEntry` or `remove` permanently erases selected history, edited mirrors, conversions, search data and unshared bytes.** This applies to older supported shelves as well. Deleting a snapshot drops that owner. Ordinary removal never grants access to purge unrelated history. Preserve wanted copies, upgrade all clients together and keep the full directory under one owner. Old readers refuse the managed format.
 
-A cutover invalidates the old facade, disposes of selected library-derived disclosures and returns an explicit successor binding. It does not resume application service. Interrupted cleanup blocks admission until recovery with the original roots and operation completes. Library observations describe local commits; they are not authenticated external publication receipts.
+Replacing a file immediately stops its previous version from serving. Cleanup batches the disposal of unneeded versions and index data. Close can leave work pending. Check `cleanup_status()` and use `drain_cleanup()` to finish while holding an owned writable local binding. An independent reference can keep the bytes alive. Refresh `bound.binding` and your current revision after disposal. Reader or writer contention can defer cleanup. Reopen the local shelf with `open_shelf` after an interruption and retry the exact request. A redacted replay reports the original revision without disclosing the removed contents.
 
-See the source distribution's `ADOPTION.md` for the full API, effect, retry, checkpoint and filesystem contract. The [Command-Line Tool](command_line.md) continues to expose the ordinary shelf operations; `remove` remains logical deletion. The surrounding application must qualify its own security, storage and publication behavior.
+Finite history references still cover pre-upgrade data and independent owners. For historical selections, review `preview_excision` including the affected operations, entries, content and snapshots. Metadata-only redaction leaves surviving files downloadable.
+
+An explicit historical cutover invalidates the old facade, disposes of selected library-derived disclosures and returns an explicit successor binding. It does not resume application service. Interrupted cleanup blocks admission until recovery with the original roots and operation completes. Library observations describe local commits; they are not authenticated external publication receipts.
+
+See the source distribution's `ADOPTION.md` for the full API, effect, retry, checkpoint and filesystem contract. The [Command-Line Tool](command_line.md) exposes permanent removal and cleanup. The surrounding application must qualify its own security, storage and publication behavior.

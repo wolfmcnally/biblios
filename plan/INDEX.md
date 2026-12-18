@@ -17,4 +17,6 @@ Definitions and canonical lifecycle state live in `phases/` and `events/`. The o
 - [Opt-in exact vector acceleration](phases/palace-cache-exposure.md), Palace 0.7.0's in-memory vector cache and memory observability at the consumer seam, for release 0.6.0; no default change.
 - [One result per source](phases/distinct-source-results.md), Palace 0.8.0's distinct-source selection at the consumer seam with Biblios's authority before grouping, for release 0.7.0; no default change.
 
+- [Permanent removal](phases/owned-data-excision.md), full removal of owned data and batched cleanup of superseded versions on all supported shelves.
+
 Read the target definition, its brief references and actual dependencies before phase work; use the repository's supported custody and review workflow. Product code lives in `project/biblios/`, tests in `project/tests/`, and installation instructions in [the README](../README.md).

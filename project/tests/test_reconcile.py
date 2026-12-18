@@ -11,12 +11,12 @@ import biblios.representation as convert_module
 from biblios import UndeclaredEmbedderError
 from biblios.progress import indexed_files
 from biblios.testing import HashEmbedder, OverlapReranker
-from tests.support import NOTES, RECIPE, TIDE, make_shelf
+from tests.support import NOTES, RECIPE, TIDE, legacy_remove, make_shelf
 
 
 def test_curate_reconcile_search_follows_the_phase_scenario(tmp_path: Path) -> None:
     """Failure mode: a replaced file keeps its old chunks, a renamed file re-embeds or
-    loses its hit, a removed file keeps answering, or removed bytes vanish from Castle."""
+    loses its hit, a legacy deletion keeps answering, or its retained history vanishes."""
     shelf, settings = make_shelf(tmp_path)
     embedder = HashEmbedder()
     reranker = OverlapReranker()
@@ -60,9 +60,9 @@ def test_curate_reconcile_search_follows_the_phase_scenario(tmp_path: Path) -> N
 
         recipe_bytes = shelf.resolve(recipe.entry_id).cas_id
         embedder.calls.clear()
-        shelf.remove("bread.txt")
-        # remove returns at the namespace commit: the row is derived state and leaves at
-        # the next reconcile; meanwhile the dead entry's hits are refused, never returned.
+        legacy_remove(shelf, "bread.txt")
+        # A prior logical deletion leaves rows for the next reconciliation. Its
+        # retained bytes and withheld-hit diagnostics survive the upgrade.
         assert recipe.entry_id in indexed_files(shelf) and embedder.calls == []
         meanwhile = shelf.search("sourdough starter cold retard", embedder=embedder, rerank=False)
         assert recipe.entry_id in {w.entry_id for w in meanwhile.withheld}

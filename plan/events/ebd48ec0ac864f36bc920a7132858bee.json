@@ -1,0 +1,11 @@
+{
+  "claim": "folded:7a6b69b14e0c86e10c8cffbfa77b78c9bbe6fe1eee2bab63fe3211c16af915ed",
+  "from": "not-started",
+  "id": "ebd48ec0ac864f36bc920a7132858bee",
+  "owner": "stable-maintainer",
+  "phase": "owned-data-excision",
+  "previous": "26d4016f1d4e4ef8a31c4a61f85c89b8",
+  "reason": "The operator assigned this work and the coordinator confirmed the exclusive implementation window.",
+  "state": "in-progress",
+  "writer": "stable-maintainer"
+}

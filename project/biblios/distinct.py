@@ -53,8 +53,9 @@ class DistinctSources:
 class DistinctReport:
     """How a distinct-source search went.
 
-    Palace walked ``walked`` of the ``pool`` ranked candidates and selected ``selected``
-    sources; ``ineligible`` candidates were refused (by Biblios's authority or the
+    Biblios checked ``walked`` of the ``pool`` candidates and selected ``selected``
+    sources. Counts include candidates refused before scoring. The ``ineligible``
+    candidates were refused (by Biblios's authority or the
     caller's key) and ``duplicates`` repeated a selected source. ``returned`` is the
     number of results in the answer: lower than ``selected`` when a selected hit was
     withheld at assembly (see ``withheld``). ``underfilled`` is true when ``returned``
@@ -86,13 +87,15 @@ def fenced(distinct: DistinctSources | None, control: CallControl) -> DistinctSo
     return DistinctSources(lambda candidate: controlled(lambda: key(candidate), control, "search"))
 
 
-def report(outcome: DistinctOutcome | None, returned: int, limit: int) -> DistinctReport:
+def report(
+    outcome: DistinctOutcome | None, returned: int, limit: int, refused: int = 0
+) -> DistinctReport:
     if outcome is None:  # nothing was searched
         return DistinctReport(0, 0, 0, 0, 0, 0, True)
     return DistinctReport(
-        outcome.pool,
-        outcome.walked,
-        outcome.ineligible,
+        outcome.pool + refused,
+        outcome.walked + refused,
+        outcome.ineligible + refused,
         outcome.duplicates,
         outcome.returned,
         returned,
@@ -105,34 +108,24 @@ class _Selection:
     caller's key, a duplicate shortcut, then the per-hit authority.
 
     ``locate(hit)`` returns the hit's shelf, its raw Palace search hit and a stable
-    identity; serving checks open lazily, after Palace's snapshot has closed.
+    identity. Serving decisions are checked afresh after the ranking pass.
     """
 
     def __init__(
         self,
         distinct: DistinctSources,
         locate: Callable[[object], tuple[object, object, Hashable]],
+        checks: dict[str, _ServingCheck],
     ) -> None:
         self.distinct = distinct
         self.locate = locate
-        self.checks: dict[str, _ServingCheck] = {}
+        self.checks = checks
         self.kept: set[str] = set()
         self.served: dict[Hashable, Hit] = {}
 
-    def check(self, shelf) -> _ServingCheck:
-        from biblios.search import _ServingCheck
-
-        if shelf.shelf_id not in self.checks:
-            self.checks[shelf.shelf_id] = _ServingCheck(shelf)
-        return self.checks[shelf.shelf_id]
-
-    def close(self) -> None:
-        for check in self.checks.values():
-            check.close()
-
     def key(self, hit, evidence) -> str | None:
         shelf, raw, ident = self.locate(hit)
-        check = self.check(shelf)
+        check = self.checks[shelf.shelf_id]
         entry_id = Path(raw.path).stem
         if entry_id not in check._verified:
             check._verified[entry_id] = check._verify(entry_id)

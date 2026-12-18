@@ -124,10 +124,14 @@ def test_retry_with_the_same_operation_id_returns_the_original_result(tmp_path: 
         assert replay.revision_after == removed.revision_after and replay.replayed
         assert sorted(e.path for e in shelf.ls()) == ["docs"]
 
-        # A retry after the entry itself is gone still returns the stored outcome.
+        # A retry after excision returns the original revision without the removed identity.
         shelf.remove("docs")
         late = shelf.add("a.txt", NOTES.encode(), media_type="text/plain", operation_id=add_id)
-        assert late.entry_id == first.entry_id and late.replayed
+        assert (late.redacted, late.affected_entry_ids, late.revision_after) == (
+            True,
+            (),
+            first.revision_after,
+        ), "late replay disclosed a removed entry or changed its revision"
         assert shelf.ls() == []
 
 
@@ -188,7 +192,7 @@ def test_copy_of_a_directory_replays_its_root_and_remove_returns_at_the_commit(
     tmp_path: Path,
 ) -> None:
     """Failure mode: a copied directory's replay names a child instead of the copied root,
-    or remove waits on the index (or touches it) after the namespace has committed."""
+    or removal acknowledges a commit with the mirror or index still present."""
     shelf, settings = make_shelf(tmp_path)
     with shelf:
         shelf.mkdir("docs")
@@ -213,13 +217,17 @@ def test_copy_of_a_directory_replays_its_root_and_remove_returns_at_the_commit(
         assert removed.entry_id == victim.entry_id and not removed.replayed
         with pytest.raises(BibliosError, match="no entry at"):
             shelf.stat("docs/a.txt")
-        assert victim.entry_id in indexed_files(shelf) and embedder.calls == []
-        assert shelf.mirror_path(victim.entry_id).exists()
         replay = shelf.remove("docs/a.txt", operation_id=remove_id)
-        assert replay.replayed and replay.entry_id == victim.entry_id
+        assert (
+            victim.entry_id in indexed_files(shelf),
+            shelf.mirror_path(victim.entry_id).exists(),
+            replay.redacted,
+            replay.revision_after,
+            embedder.calls,
+        ) == (False, False, True, removed.revision_after, []), "incomplete removal at return"
         report = shelf.reconcile(settings, embedder=embedder)
         removed_now = [item.entry_id for item in report.entries if item.outcome == "removed"]
-        assert removed_now == [victim.entry_id] and embedder.calls == []
+        assert (removed_now, embedder.calls) == ([], []), "reconcile repeated a completed removal"
         assert victim.entry_id not in indexed_files(shelf)
         assert not shelf.mirror_path(victim.entry_id).exists()
 

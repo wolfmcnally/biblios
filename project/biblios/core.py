@@ -886,7 +886,7 @@ def grant_first_ingestion(
                 raise ConsumerError("import-pending", stage="index")
             shelf = bound._shelf
             castle = _Castle(bound)
-            with shelf._handle.mutex:
+            with shelf._mutex:
                 revision = castle.observe_revision()
                 entry = castle.read_entries([entry_id]).get(entry_id)
             if entry is None:
@@ -1155,7 +1155,7 @@ def capture_donor(bound: BoundShelf, entry_id: str) -> ReuseDonor:
 
     with bound._writer("biblios donor capture"):
         shelf = bound._shelf
-        with shelf._handle.mutex:
+        with shelf._mutex:
             epoch = validate_handle(bound.binding, shelf._handle).epoch
             entry = _Castle(bound).read_entries([entry_id]).get(entry_id)
         with opened(bound.binding.palace_root, read_only=False) as (derived, _volatile):
@@ -1511,7 +1511,7 @@ class _Cancellation:
     def _current(self) -> GenerationIdentity:
         from biblios.binding import validate_handle
 
-        with self.shelf._handle.mutex:
+        with self.shelf._mutex:
             view = validate_handle(self.bound.binding, self.shelf._handle)
         return GenerationIdentity(
             view.namespace_id, view.store_id, view.lineage_id, view.database_generation, view.epoch
@@ -1715,7 +1715,7 @@ class _Cancellation:
         return self._retained_names(planned, request)
 
     def _retention(self, planned: StageEntry, request: StageCancellation) -> Provenance:
-        with self.shelf._handle.mutex:
+        with self.shelf._mutex:
             revision = self.shelf.revision
         return Provenance(
             self.root,
@@ -2188,6 +2188,10 @@ class _Job:
         return not self.closed() and self.prepared.pending is None
 
 
+class _Superseded(Exception):
+    """The submitted batch became stale before the provider was entered."""
+
+
 class _Run:
     def __init__(
         self,
@@ -2264,7 +2268,7 @@ class _Run:
 
     def _execute(self, wanted: str, usage: EmbeddingUsage) -> BringCurrentResult:
         request = self.request
-        with self.shelf._handle.mutex:
+        with self.shelf._mutex:
             revision = self.castle.observe_revision()
         if request.expected_revision is not None and request.expected_revision != revision:
             raise ConsumerError("stale-view", stage="index")
@@ -2273,7 +2277,7 @@ class _Run:
         self._refuse_moved_index()
         from biblios.binding import validate_handle
 
-        with self.shelf._handle.mutex:
+        with self.shelf._mutex:
             self.view = validate_handle(self.bound.binding, self.shelf._handle)
         self.epoch = self.view.epoch
         with transaction(self.derived.conn):
@@ -2456,8 +2460,8 @@ class _Run:
         Everything except the provider call itself runs here, on the calling thread:
         yielding and cancellation, every control check, conversion, planning, progress,
         answer checks, assembly, the authority's calls, every store write and every
-        commit. A provider call is detached only as ``embedder.embed`` over a fresh list
-        of strings, whose return value is all that comes back. At most ``width`` entries
+        commit. A worker checks the source before sending a fresh batch and on retries.
+        Only the provider answer comes back. At most ``width`` entries
         are prepared at once and they finish strictly in entry order, so the outcomes,
         commits and replay are the serial loop's. A raised check stops new work, waits
         for every outstanding provider call to return, and propagates; no provider call
@@ -2511,16 +2515,17 @@ class _Run:
                 try:
                     self.control.check("embedding")
                     self.control.check("embedding", effect="uncertain")
-                    if job.sent == 0:
-                        # The commit fence, run before any spend (as the serial loop does).
-                        self._fence(job.prepared)
+                    self._fence(job.prepared)
                 except ConsumerError as error:
                     job.failures.append((job.sent, error))
                     self._settle(job)
                     break
                 index, batch = job.next_batch()
                 task = contextvars.copy_context()
-                future = pool.submit(task.run, self.pipeline.embedder.embed, list(batch))
+                entry = job.prepared.entry
+                future = pool.submit(
+                    task.run, self._send, entry, self._checked_at[entry.entry_id], list(batch)
+                )
                 job.outstanding.append((future, batch, index))
                 outstanding += 1
 
@@ -2571,6 +2576,10 @@ class _Run:
         job.collected += len(batch)
         try:
             returned = future.result()
+        except _Superseded:
+            job.failures.append((index, ConsumerError("stale-view", stage="index")))
+            self._settle(job)
+            return
         except Exception as error:
             self.invocations_failed += 1
             self.throttled = self.throttled or provider_throttled(error)
@@ -2668,7 +2677,7 @@ class _Run:
             found = set(request.entry_ids)
         elif request.sweep:
             self.swept_index = _index_hashes(self.shelf)
-            with self.shelf._handle.mutex:
+            with self.shelf._mutex:
                 live = self.castle.snapshot()
             found = {key for key, value in live.items() if value.kind == "file"}
             found |= {row[0] for row in self.derived.conn.execute("SELECT entry_id FROM entries")}
@@ -2685,7 +2694,7 @@ class _Run:
                     found |= {
                         row[0] for row in self.derived.conn.execute("SELECT entry_id FROM entries")
                     }
-                with self.shelf._handle.mutex:
+                with self.shelf._mutex:
                     found.update(key for key, _ in self.castle.changed_since(since))
         if request.update is not None:
             found.add(request.update.entry_id)
@@ -2708,7 +2717,7 @@ class _Run:
                 return None
             since = self.derived.counter("observed_revision")
         if since < self.revision:
-            with self.shelf._handle.mutex:
+            with self.shelf._mutex:
                 for entry_id, touched in self.castle.changed_since(since):
                     if touched > self.revision:
                         break
@@ -2720,7 +2729,7 @@ class _Run:
     def _live(self, entry_ids: list[str]) -> dict[str, Entry]:
         if not entry_ids:
             return {}
-        with self.shelf._handle.mutex:
+        with self.shelf._mutex:
             return self.castle.read_entries(entry_ids)
 
     def _answer(self, call, control: CallControl, stage):
@@ -2766,7 +2775,7 @@ class _Run:
             return
         from biblios.entries import view
 
-        with self.shelf._handle.mutex:
+        with self.shelf._mutex:
             live = self.castle.snapshot()
         root_id = self.shelf._root_id
         legacy = [view(record, live, root_id) for record in live.values() if record.kind == "file"]
@@ -3968,7 +3977,7 @@ class _Run:
             return None
         if donor.namespace_id != self.bound.binding.namespace_id or donor.epoch_id != self.epoch:
             raise ConsumerError("donor-binding-mismatch", stage="index")
-        with self.shelf._handle.mutex:
+        with self.shelf._mutex:
             entry = self.castle.read_entries([donor.entry_id]).get(donor.entry_id)
         if entry is None or entry.metadata is None:
             return None  # A genuinely removed nominee is an ordinary miss.
@@ -4207,6 +4216,29 @@ class _Run:
         except (ConsumerError, ValueError, KeyError, TypeError):
             return None
 
+    def _send(self, entry: Entry, revision: int, batch: list[str]) -> list[list[float]]:
+        """Recheck on the worker and before every physical retry, without sharing its stores."""
+        from palace.index import call_scope
+
+        from biblios.entries import view
+
+        def stale() -> bool:
+            with self.shelf._mutex:
+                if self.shelf.revision == revision:
+                    return False
+                current = self.shelf._entry(entry.entry_id)
+                if current is None or current.cas_id != entry.cas_id:
+                    return True
+                return (
+                    view(current, self.shelf._chain(current), self.shelf._root_id).path
+                    != entry.path
+                )
+
+        with call_scope(cancelled=stale):
+            if stale():
+                raise _Superseded
+            return self.pipeline.embedder.embed(batch)
+
     def _embed(self, prepared: _Prepared, inputs: list[str]) -> list[list[float]]:
         entry = prepared.entry
         vectors: list[list[float]] = []
@@ -4215,13 +4247,12 @@ class _Run:
             for start in range(0, len(inputs), EMBED_SLICE):
                 self.control.check("embedding")
                 batch = list(inputs[start : start + EMBED_SLICE])
-                if start == 0:
-                    # The commit fence, run before any spend: a change that already landed
-                    # requeues the entry without a provider call.
-                    self._fence(prepared)
                 self.control.check("embedding", effect="uncertain")
+                self._fence(prepared)
                 try:
-                    returned = self.pipeline.embedder.embed(batch)
+                    returned = self._send(entry, self._checked_at[entry.entry_id], batch)
+                except _Superseded as error:
+                    raise ConsumerError("stale-view", stage="index") from error
                 except Exception as error:
                     self.invocations_failed += 1
                     self.throttled = self.throttled or provider_throttled(error)
@@ -4816,7 +4847,7 @@ class _Run:
     def _fence(self, prepared: _Prepared) -> None:
         """Before the serialized commit: has another writer changed this entry?"""
         entry_id = prepared.entry.entry_id
-        with self.shelf._handle.mutex:
+        with self.shelf._mutex:
             revision = self.castle.observe_revision()
             if revision == self._checked_at[entry_id]:
                 return

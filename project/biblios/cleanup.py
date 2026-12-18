@@ -1,0 +1,1043 @@
+"""Permanent removal and deferred reclamation for a locally owned shelf.
+
+The shelf ledger records authority before changing Castle. A cutover has one
+predecessor and one successor. Only the final ledger commit makes the new
+binding usable, retires the intent and leaves digest-only replay receipts.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import sqlite3
+import threading
+import time
+import uuid
+from collections.abc import Iterator
+from contextlib import closing, contextmanager
+from dataclasses import asdict, dataclass, replace
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+from castle.namespace import (
+    MutationRequest,
+    MutationResult,
+    NamespaceError,
+    canonical_bytes,
+    namespace_operation,
+    open_namespace,
+    recover_namespace,
+)
+from castle.namespace_environment import LocalSession
+from castle.namespace_excision import execute_cleanup, propose_cleanup
+from castle.store_state import StoreIdentity
+from palace.writer_lock import WriterLockTimeout, writer_lock
+
+from biblios.control import CallControl, ConsumerError, Stage, save_checkpoint
+from biblios.errors import BibliosError
+
+if TYPE_CHECKING:
+    from biblios.binding import ShelfBinding
+    from biblios.shelf import Shelf, ShelfManifest
+
+MANAGED_SCHEMA = "biblios.shelf/2"
+_LEDGER = "cleanup.sqlite"
+_BATCH = 64
+_DELAY = 5.0
+_BUSY = {"writer-busy", "reader-active"}
+
+
+@dataclass(frozen=True, slots=True)
+class CleanupStatus:
+    """Outstanding edits, independent content references and the last safe diagnostic."""
+
+    pending: int = 0
+    retained: int = 0
+    last_failure: str | None = None
+    recovery_required: bool = False
+
+
+def _recovery() -> ConsumerError:
+    return ConsumerError("cleanup-recovery-required", stage="history", effect="recovery-required")
+
+
+def _location(root: Path, leaf: str) -> Path:
+    # An explicit caller may have supplied the predecessor's name. Only a
+    # direct, non-redirected child can be managed by the directory owner.
+    if not isinstance(leaf, str) or not leaf or leaf in {".", ".."} or Path(leaf).name != leaf:
+        raise _recovery()
+    path = root / leaf
+    if path.is_symlink() or (path.exists() and not path.is_dir()):
+        raise _recovery()
+    return path
+
+
+@contextmanager
+def ledger(
+    root: Path, *, write: bool = False, create: bool = False
+) -> Iterator[sqlite3.Connection]:
+    file = root / _LEDGER
+    for suffix in ("", "-journal", "-wal", "-shm"):
+        path = file.with_name(file.name + suffix)
+        if path.is_symlink() or (path.exists() and path.stat().st_nlink != 1):
+            raise _recovery()
+    if not create and not file.exists():
+        raise BibliosError(f"unsupported shelf schema: {MANAGED_SCHEMA} requires {_LEDGER}")
+    mode = "rwc" if create else "rw" if write else "ro"
+    try:
+        with closing(sqlite3.connect(file.as_uri() + "?mode=" + mode, uri=True, timeout=1)) as db:
+            if write or create:
+                db.execute("PRAGMA secure_delete=ON")
+                db.execute("PRAGMA synchronous=FULL")
+            with db:
+                yield db
+    except sqlite3.Error as error:
+        raise _recovery() from error
+
+
+def _state(db: sqlite3.Connection, shelf_id: str) -> tuple[str, str, dict | None]:
+    row = db.execute("SELECT shelf,namespace,castle,intent FROM owner WHERE id=1").fetchone()
+    if not row or row[0] != shelf_id:
+        raise _recovery()
+    return row[1], row[2], json.loads(row[3]) if row[3] else None
+
+
+def active_root(root: Path, manifest: ShelfManifest) -> Path:
+    from biblios.shelf import CASTLE_DIR
+
+    if manifest.schema != MANAGED_SCHEMA:
+        return root / CASTLE_DIR
+    with ledger(root) as db:
+        _, leaf, intent = _state(db, manifest.shelf_id)
+    if intent:
+        raise _recovery()
+    if (
+        isinstance(leaf, str)
+        and len(Path(leaf).parts) > 1
+        and not (Path(leaf).is_absolute() or ".." in Path(leaf).parts)
+    ):
+        raise ConsumerError("local-ownership-required", stage="history")
+    return _location(root, leaf)
+
+
+def _check_path(path: Path) -> None:
+    """Only local regular files with one name can enter a destructive batch."""
+    if path.is_symlink() or (
+        path.exists() and not path.is_dir() and (not path.is_file() or path.stat().st_nlink != 1)
+    ):
+        raise ConsumerError("artifact-outside-domain", stage="history")
+
+
+def _check_tree(path: Path) -> None:
+    _check_path(path)
+    if path.is_dir():
+        for child in path.iterdir():
+            _check_tree(child)
+
+
+def _check_artifacts(binding: ShelfBinding) -> None:
+    """The owner can keep independent material alongside the five declared roots."""
+    _fixed_paths(binding.root, binding.palace_root)
+    for store in (
+        binding.namespace_root,
+        binding.castle_root,
+        binding.mirror_root,
+        binding.palace_root,
+        binding.scratch_root,
+    ):
+        _check_tree(store)
+
+
+def _stores(root: Path) -> tuple[Path, ...]:
+    from biblios.derived import DERIVED_NAME, VOLATILE_NAME
+
+    return root / "index" / "chunks.sqlite", root / DERIVED_NAME, root / VOLATILE_NAME
+
+
+def _fixed_paths(root: Path, palace: Path) -> None:
+    from biblios.shelf import MANIFEST_NAME, NAMESPACE_LOCK
+
+    for path in (
+        root / MANIFEST_NAME,
+        root / NAMESPACE_LOCK,
+        palace,
+        palace / "meta",
+        palace / "meta/index-writer.lock",
+        palace / "index",
+    ):
+        _check_path(path)
+    for database in (*_stores(palace), root / _LEDGER):
+        for suffix in ("", "-wal", "-shm", "-journal"):
+            _check_path(database.with_name(database.name + suffix))
+
+
+def _ready(palace: Path, mirror: Path) -> None:
+    """Preflight the real stores before the irreversible namespace transition.
+
+    Castle's exclusive domain lock and the Palace writer exclude cooperating
+    processes throughout. Refuse even stray SQLite snapshots detected here.
+    """
+    import sqlite_vec
+    from palace.index.schema import QUALIFIED_SQLITE_VEC_VERSION
+
+    for database in _stores(palace):
+        if not database.is_file():
+            continue
+        try:
+            with closing(sqlite3.connect(database, timeout=0)) as conn:
+                conn.execute("PRAGMA locking_mode=EXCLUSIVE")
+                conn.execute("BEGIN EXCLUSIVE")
+                conn.rollback()
+                if conn.execute("PRAGMA journal_mode").fetchone()[0] not in (
+                    "wal",
+                    "delete",
+                    "truncate",
+                ):
+                    raise ConsumerError("journal-mode-unsupported", stage="history")
+                if database.name != "chunks.sqlite":
+                    continue
+                if conn.execute(
+                    "SELECT 1 FROM files WHERE watch_root<>? LIMIT 1", (str(mirror.resolve()),)
+                ).fetchone():
+                    raise ConsumerError("index-root-moved", stage="history")
+                conn.enable_load_extension(True)
+                sqlite_vec.load(conn)
+                conn.enable_load_extension(False)
+                if (
+                    conn.execute("SELECT vec_version()").fetchone()[0]
+                    != QUALIFIED_SQLITE_VEC_VERSION
+                    or dict(conn.execute("SELECT key,value FROM chunks_vec_info")).get(
+                        "CREATE_VERSION"
+                    )
+                    != QUALIFIED_SQLITE_VEC_VERSION
+                ):
+                    raise ConsumerError("index-layout-unsupported", stage="history")
+        except sqlite3.Error as error:
+            if getattr(error, "sqlite_errorcode", None) in (
+                sqlite3.SQLITE_BUSY,
+                sqlite3.SQLITE_LOCKED,
+            ):
+                raise ConsumerError("reader-active", stage="history") from error
+            raise ConsumerError("store-unavailable", stage="history") from error
+
+
+def _custody(shelf: Shelf) -> str | None:
+    from biblios.shelf import MIRROR_DIR, NAMESPACE_DIR, NAMESPACE_LOCK, PALACE_DIR
+
+    if not shelf._owns_handle:
+        return "owned-binding-required"
+    if shelf._handle.read_only:
+        return "read-only"
+    binding = shelf.local_binding()
+    root = shelf.root
+    session = shelf._handle.session
+    paths = (
+        (binding.namespace_root, NAMESPACE_DIR),
+        (binding.palace_root, PALACE_DIR),
+        (binding.mirror_root, MIRROR_DIR),
+        (binding.scratch_root, "scratch"),
+    )
+    if (
+        type(session) is not LocalSession
+        or session.domain_lock != root / NAMESPACE_LOCK
+        or any(path.parent.resolve() != root or path.name != name for path, name in paths)
+        or binding.castle_root.parent.resolve() != root
+    ):
+        return "local-ownership-required"
+    return None
+
+
+def _local(shelf: Shelf, *, exclusive: bool) -> None:
+    """Edits on borrowed or external bindings queue work without taking custody."""
+    from biblios.binding import validate_handle
+
+    shelf._refuse_if_sealed()
+    if exclusive and (reason := _custody(shelf)):
+        raise ConsumerError(reason, stage="history")
+    binding = shelf.local_binding()
+    _fixed_paths(shelf.root, binding.palace_root)
+    if exclusive:
+        if shelf._searches:
+            raise ConsumerError("reader-active", stage="history")
+        # A legacy explicit cutover has an admitted binding but no ledger yet.
+        if shelf.manifest.schema == MANAGED_SCHEMA and shelf.castle_root != active_root(
+            shelf.root, shelf.manifest
+        ):
+            raise _recovery()
+        _check_artifacts(binding)
+        _ready(binding.palace_root, binding.mirror_root)
+    validate_handle(binding, shelf._handle)
+
+
+def enable(shelf: Shelf) -> None:
+    """Declare the capability before creating work an older writer cannot honor."""
+    from biblios.shelf import MANIFEST_NAME
+
+    if shelf.manifest.schema == MANAGED_SCHEMA:
+        return
+    with ledger(shelf.root, create=True) as db:
+        db.executescript("""
+            BEGIN IMMEDIATE;
+            CREATE TABLE IF NOT EXISTS owner(
+                id INTEGER PRIMARY KEY CHECK(id=1), shelf TEXT, namespace TEXT,
+                castle TEXT, intent TEXT, failure TEXT
+            );
+            CREATE TABLE IF NOT EXISTS edits(
+                operation TEXT PRIMARY KEY, entry TEXT, content TEXT, digest TEXT, revision INTEGER
+            );
+            CREATE TABLE IF NOT EXISTS retained(
+                entry TEXT, content TEXT, revision INTEGER, PRIMARY KEY(entry,content)
+            );
+            CREATE TABLE IF NOT EXISTS retired(
+                operation TEXT PRIMARY KEY, kind TEXT, fingerprint TEXT, binding TEXT,
+                rev_before INTEGER, rev_after INTEGER
+            );
+        """)
+        db.execute(
+            "INSERT OR IGNORE INTO owner VALUES(1,?,?,?,NULL,NULL)",
+            (
+                shelf.shelf_id,
+                shelf._namespace_id,
+                str(shelf.castle_root.resolve().relative_to(shelf.root)),
+            ),
+        )
+        if _state(db, shelf.shelf_id) != (
+            shelf._namespace_id,
+            str(shelf.castle_root.resolve().relative_to(shelf.root)),
+            None,
+        ):
+            raise _recovery()
+    current = replace(shelf.manifest, schema=MANAGED_SCHEMA)
+    save_checkpoint(shelf.root / MANIFEST_NAME, asdict(current), stage="history")
+    shelf.manifest = current
+
+
+def status(shelf: Shelf) -> CleanupStatus:
+    with shelf._mutex:
+        if shelf.manifest.schema != MANAGED_SCHEMA:
+            return CleanupStatus()
+        with ledger(shelf.root) as db:
+            namespace, _, intent = _state(db, shelf.shelf_id)
+            if namespace != shelf._namespace_id:
+                raise _recovery()
+            failure = db.execute("SELECT failure FROM owner").fetchone()[0]
+            pending = db.execute("SELECT count(*) FROM edits").fetchone()[0]
+            retained = db.execute("SELECT count(DISTINCT content) FROM retained").fetchone()[0]
+        if pending:
+            failure = failure or _custody(shelf)
+        return CleanupStatus(pending, retained, failure, intent is not None)
+
+
+def queue(shelf: Shelf, request: MutationRequest) -> None:
+    """Write ahead. A crash before commit leaves a candidate, never an erasure grant."""
+    if request.kind != "replace-content":
+        return
+    entry = shelf._entry(request.args["entry_id"])
+    if entry is None or entry.cas_id is None or entry.cas_id == request.args["content"]["cas_id"]:
+        return
+    _local(shelf, exclusive=False)
+    enable(shelf)
+    with ledger(shelf.root, write=True) as db:
+        db.execute(
+            "INSERT OR REPLACE INTO edits VALUES(?,?,?,?,?)",
+            (
+                request.operation_id,
+                entry.entry_id,
+                entry.cas_id,
+                _fingerprint(request),
+                request.expected_revision,
+            ),
+        )
+    wake(shelf)
+
+
+def _grants(shelf: Shelf, found, selected: set[str], *, limit: int, drop: str | None = None):
+    """Prove each retired version by entry, old content and last covered revision.
+
+    A digest is not standing permission to remove a future copy or an independent
+    write of the same bytes. Only committed replacements advance this boundary.
+    """
+    if shelf.manifest.schema != MANAGED_SCHEMA:
+        return {}, [], set()
+    with ledger(shelf.root) as db:
+        grants = {(e, c): r for e, c, r in db.execute("SELECT * FROM retained")}
+        queued = db.execute("SELECT * FROM edits ORDER BY rowid LIMIT ?", (limit,)).fetchall()
+    current = {item.entry.entry_id: item.entry.cas_id for item in found.entries}
+    related = {current[e] for e in selected}
+    related.update(old for _, entry, old, *_ in queued if entry in selected)
+    if drop:
+        for item in found.snapshots:
+            if item.view.snapshot.snapshot_id == drop:
+                related.update(row["cas_id"] for row in item.view.manifest["entries"])
+    finished = []
+    unsettled = set()
+    for operation, entry, content, digest, revision in queued:
+        if (selected or drop) and entry not in selected and content not in related:
+            continue
+        outcome = namespace_operation(shelf._handle, operation)
+        finished.append(operation)
+        if outcome.state in ("unknown", "rejected"):
+            continue
+        if outcome.state == "retired":
+            # An earlier batch can have retired the request that wrote a value
+            # selected in that batch. Its own prior value may still be queued.
+            result = replay(shelf, operation, digest=digest)
+        elif (
+            outcome.state == "committed"
+            and outcome.result
+            and entry in outcome.result.affected_entry_ids
+        ):
+            result = outcome.result
+        else:
+            raise _recovery()
+        if (
+            result.kind != "replace-content"
+            or (outcome.state == "committed" and result.request_fingerprint != digest)
+            or result.revision_before != revision
+        ):
+            raise _recovery()
+        key = entry, content
+        unsettled.add(content)
+        grants[key] = max(grants.get(key, 0), revision)
+    return (
+        {
+            key: revision
+            for key, revision in grants.items()
+            if key[0] in current and (key[0] in selected or current[key[0]] != key[1])
+        },
+        finished,
+        unsettled,
+    )
+
+
+def _protected(
+    shelf: Shelf,
+    found,
+    grants,
+    selected: set[str],
+    drop: str | None = None,
+    *,
+    unsettled: set[str] | None = None,
+):
+    """Account for every surviving historical writer of the candidate bytes.
+
+    Castle also protects current entries, including logically deleted ones,
+    and snapshot members. An ambiguous multi-entry write stays protected.
+    """
+    candidates = {content for _, content in grants}
+    files = {item.entry.entry_id: item.entry for item in found.entries if item.entry.cas_id}
+    replacements = {rev: (entry, source) for (entry, source), rev in grants.items()}
+    protected = set()
+    hidden = set()
+    for dep in found.dependencies:
+        if dep.owner_kind != "operation" or dep.cas_id not in candidates:
+            continue
+        status = namespace_operation(shelf._handle, dep.owner_id)
+        result = status.result
+        if status.state != "committed" or result is None:
+            # A refused request can mention the former bytes. It never
+            # acquired an independent right to serve that version.
+            hidden.add((dep.owner_id, dep.cas_id))
+            continue
+        covered = {
+            entry
+            for entry in result.affected_entry_ids
+            if entry in selected or grants.get((entry, dep.cas_id), -1) >= result.revision_after
+        }
+        retired = bool(covered) and len(covered) == len(result.affected_entry_ids)
+        if result.kind == "import-folder" and files.keys() & covered and not retired:
+            # A single receipt covers all the imported files. The first
+            # verified replacement of a sibling identifies its original bytes
+            # only if every revision since import is accounted for. Stop at
+            # the first gap and use a read-only Castle proposal if ambiguous.
+            siblings = (set(result.affected_entry_ids) & files.keys()) - covered
+            revision = result.revision_after
+            original = {}
+            while revision in replacements:
+                entry, prior = replacements[revision]
+                original.setdefault(entry, prior)
+                revision += 1
+            retired = all(
+                (key in original and original[key] != dep.cas_id)
+                or (
+                    files[key].changed_revision == result.revision_after
+                    and files[key].cas_id != dep.cas_id
+                )
+                for key in siblings
+            )
+            if not retired and unsettled is None:
+                owners = (selected & files.keys()) | {
+                    entry for entry, content in grants if content == dep.cas_id
+                }
+                proposal = propose_cleanup(
+                    shelf._handle,
+                    str(uuid.uuid4()),
+                    exclusive=True,
+                    entry_ids=tuple(sorted(owners)),
+                    snapshot_actions=_snapshots(found, owners, drop)[0],
+                )
+                retired = (
+                    proposal.request is not None
+                    and dep.cas_id in proposal.request.args["selection"]["content_ids"]
+                )
+            elif not retired and dep.cas_id in unsettled:
+                # Reads never scan the store to disambiguate receipts. Only
+                # the batch can establish the surviving historical claims.
+                hidden.add((dep.owner_id, dep.cas_id))
+        if retired:
+            hidden.add((dep.owner_id, dep.cas_id))
+        elif result.kind in ("create-file", "replace-content", "import-folder"):
+            protected.add(dep.cas_id)
+    return protected, hidden
+
+
+def hidden(shelf: Shelf, found) -> set[tuple[str, str]]:
+    """Suppress a superseded operation's reference, never its independent copies."""
+    grants, _, unsettled = _grants(shelf, found, set(), limit=-1)
+    return _protected(shelf, found, grants, set(), unsettled=unsettled)[1]
+
+
+def _fingerprint(request: MutationRequest) -> str:
+    # The released Castle namespace request fingerprint, on the normalized curation.
+    value = asdict(request)
+    value.pop("operation_id")
+    value["schema"] = "castle.namespace_fingerprint.v1"
+    return hashlib.sha256(canonical_bytes(value)).hexdigest()
+
+
+def replay(
+    shelf: Shelf,
+    operation: str,
+    request: MutationRequest | None = None,
+    *,
+    digest: str | None = None,
+) -> MutationResult:
+    """Only the public request digest survives, never a name, content ID or payload."""
+    row = None
+    if shelf.manifest.schema == MANAGED_SCHEMA:
+        with ledger(shelf.root) as db:
+            row = db.execute(
+                "SELECT kind,fingerprint,binding,rev_before,rev_after FROM retired "
+                "WHERE operation=?",
+                (operation,),
+            ).fetchone()
+    if row is None:
+        raise ConsumerError("namespace-operation-retired", stage="curation")
+    kind, fingerprint, binding, before, after = row
+    original = StoreIdentity(**json.loads(binding))
+    if digest is not None and fingerprint != digest:
+        raise _recovery()
+    if request and _fingerprint(replace(request, expected_cas=original)) != fingerprint:
+        raise ConsumerError("namespace-operation-conflict", stage="curation")
+    return MutationResult(
+        shelf._namespace_id, operation, None, kind, before, after, [], None, shelf._cas
+    )
+
+
+def _receipt(result: MutationResult) -> list:
+    return [
+        result.operation_id,
+        result.kind,
+        result.request_fingerprint,
+        json.dumps(asdict(result.cas_binding)),
+        result.revision_before,
+        result.revision_after,
+    ]
+
+
+def receipts(shelf: Shelf, operations) -> list[list]:
+    records = []
+    for operation in operations:
+        outcome = namespace_operation(shelf._handle, operation)
+        if outcome.state == "committed" and outcome.result is not None:
+            records.append(_receipt(outcome.result))
+    return records
+
+
+def external(binding, document: dict) -> None:
+    """Settle only the versions selected by the explicit owner, also on recovery."""
+    if "removed_entries" not in document:
+        return
+    root = binding.root.resolve()
+    successor = str(Path(document["successor_root"]).resolve().relative_to(root))
+    predecessor = str(binding.castle_root.resolve().relative_to(root))
+    with ledger(binding.root, write=True) as db:
+        namespace, path, intent = _state(db, binding.shelf_id)
+        if namespace != binding.namespace_id or path not in {predecessor, successor} or intent:
+            raise _recovery()
+        for table in ("edits", "retained"):
+            db.executemany(
+                f"DELETE FROM {table} WHERE entry=?", ((v,) for v in document["removed_entries"])
+            )
+            db.executemany(
+                f"DELETE FROM {table} WHERE content=?", ((v,) for v in document["content_ids"])
+            )
+        db.executemany("INSERT OR IGNORE INTO retired VALUES(?,?,?,?,?,?)", document["receipts"])
+        db.execute("UPDATE owner SET castle=?,failure=NULL", (successor,))
+
+
+def _snapshots(found, selected: set[str], drop: str | None) -> tuple[tuple[dict, ...], list[str]]:
+    from biblios.history import SnapshotAction
+
+    actions = []
+    manifests = []
+    for item in found.snapshots:
+        snapshot = item.view.snapshot
+        if snapshot.snapshot_id == drop:
+            if not item.live:
+                raise ConsumerError("namespace-snapshot-missing", stage="curation")
+            manifests.append(snapshot.cas_id)
+            actions.append(SnapshotAction(snapshot.snapshot_id, "drop").mapping())
+            continue
+        members = item.view.manifest["entries"]
+        remove = tuple(row["entry_id"] for row in members if row["entry_id"] in selected)
+        # A directory in a historical snapshot may own a file that has since moved.
+        if any(row["parent_id"] in selected and row["entry_id"] not in selected for row in members):
+            raise ConsumerError("snapshot-member-retained", stage="history")
+        actions.append(SnapshotAction(snapshot.snapshot_id, "replace", remove).mapping())
+    if drop and not manifests:
+        raise ConsumerError("namespace-snapshot-missing", stage="curation")
+    return tuple(actions), manifests
+
+
+def _targets(shelf: Shelf, found, request: MutationRequest) -> tuple[set[str], str | None]:
+    if request.kind == "delete-snapshot":
+        return set(), request.args["snapshot_id"]
+    entry_id = request.args["entry_id"]
+    live = {item.entry.entry_id: item.entry for item in found.entries if item.live}
+    entry = live.get(entry_id)
+    if entry is None:
+        raise ConsumerError("namespace-entry-missing", stage="curation")
+    if entry_id == shelf._root_id:
+        raise ConsumerError("namespace-root-immutable", stage="curation")
+    if request.kind == "delete-subtree" and entry.kind != "directory":
+        raise ConsumerError("namespace-kind-mismatch", stage="curation")
+    selected = set(shelf._subtree(entry_id, live))
+    if len(selected) > 1 and request.kind == "delete-entry":
+        raise ConsumerError("namespace-directory-not-empty", stage="curation")
+    if any(not i.live and i.entry.parent_id in selected for i in found.entries):
+        raise ConsumerError("historical-members-retained", stage="history")
+    return selected, None
+
+
+def _batch(shelf: Shelf, request: MutationRequest | None) -> MutationResult | None:
+    """One whole-store decision. A deletion also settles queued edits of its members."""
+    from biblios import history
+
+    _local(shelf, exclusive=True)
+    if request and request.expected_revision != shelf.revision:
+        raise ConsumerError("namespace-revision-conflict", stage="curation")
+    found = shelf._read("inventory-excision", {})
+    selected, drop = _targets(shelf, found, request) if request else (set(), None)
+    grants, finished, _ = _grants(
+        shelf, found, selected, limit=-1 if request else _BATCH, drop=drop
+    )
+    if request is None and not finished:
+        return None
+    protected, _ = _protected(shelf, found, grants, selected, drop)
+    available = set(found.content_ids)
+    pairs: dict[str, set[str]] = {}
+    for entry, content in grants:
+        if entry not in selected:
+            pairs.setdefault(entry, set()).add(content)
+    obsolete = {content for _, content in grants if content in available} - protected
+
+    token = request.operation_id if request else str(uuid.uuid4())
+    actions, manifests = _snapshots(found, selected, drop)
+    obsolete.update(manifests)
+    proposed = None
+    if selected or obsolete:
+        proposal = propose_cleanup(
+            shelf._handle,
+            token,
+            exclusive=True,
+            entry_ids=tuple(sorted(selected)),
+            replaced_content_ids=tuple(sorted(obsolete)),
+            snapshot_actions=actions,
+        )
+        if proposal.conflicting_content_ids:
+            raise ConsumerError("namespace-dependency-conflict", stage="history")
+        proposed = proposal.request
+    if request and not proposed:
+        raise ConsumerError("cleanup-selection-unavailable", stage="history")
+    selection = proposed.args["selection"] if proposed else {}
+    if set(selection.get("entry_ids", ())) != selected or selection.get("metadata_entry_ids"):
+        raise ConsumerError("historical-members-retained", stage="history")
+    contents = selection.get("content_ids", [])
+    binding = shelf.local_binding()
+    history._refuse_selected_stages(binding, selected, contents, effect="none")
+    history._refuse_obsolete_stages(binding, pairs)
+    retiring = set(selection.get("operation_ids", []))
+    records = receipts(shelf, sorted(retiring))
+    imports = {operation for operation, kind, *_ in records if kind == "import-folder"}
+    if imports:
+        # A shared import can be the last historical reference for a sibling.
+        # Only a verified later batch may take responsibility for that version.
+        orphaned = {
+            dep.cas_id
+            for dep in found.dependencies
+            if dep.owner_kind == "operation" and dep.owner_id in imports
+        } - set(contents)
+        orphaned.difference_update(
+            item.entry.cas_id for item in found.entries if item.entry.entry_id not in selected
+        )
+        survivors = {
+            op.operation_id for op in found.operations if op.state == "committed"
+        } - retiring
+        orphaned.difference_update(
+            dep.cas_id
+            for dep in found.dependencies
+            if dep.owner_kind == "operation" and dep.owner_id in survivors
+        )
+        if orphaned:
+            queued, _, _ = _grants(shelf, found, set(), limit=-1)
+            pending = {key: rev for key, rev in queued.items() if key[1] in orphaned}
+            kept, _ = _protected(shelf, found, pending, selected, drop)
+            if kept or orphaned - {content for _, content in pending}:
+                raise ConsumerError("historical-members-retained", stage="history")
+    issued = None
+    if request:
+        issued = MutationResult(
+            shelf._namespace_id,
+            token,
+            _fingerprint(request),
+            request.kind,
+            request.expected_revision,
+            request.expected_revision + 1,
+            sorted(selected),
+            None,
+            shelf._cas,
+        )
+        records.append(_receipt(issued))
+    recorded = history._content_entries(binding, contents, selected)
+    doc = {
+        "operation_id": token,
+        "namespace": shelf._namespace_id,
+        "shelf": shelf.shelf_id,
+        "predecessor": binding.castle_root.name,
+        "expected": asdict(binding.expected_cas),
+        "revision": shelf.revision,
+        "cutover": proposed is not None,
+        "entry_ids": sorted(selected),
+        "content_ids": contents,
+        "retained_entries": sorted(set(recorded) | set(pairs)),
+        "pairs": {key: sorted(value) for key, value in pairs.items()},
+        "finished": finished,
+        "retained": [
+            [entry, content, revision]
+            for (entry, content), revision in grants.items()
+            if entry not in selected and content in available and content not in contents
+        ],
+        "receipts": records,
+    }
+    enable(shelf)
+    with ledger(shelf.root, write=True) as db:
+        db.execute("UPDATE owner SET intent=?", (json.dumps(doc),))
+    try:
+        if proposed:
+            successor = _location(shelf.root, "castle-" + token)
+            try:
+                result = execute_cleanup(
+                    shelf._handle,
+                    proposed,
+                    {"predecessor_root": binding.castle_root, "successor_root": successor},
+                    exclusive=True,
+                )
+            except NamespaceError as error:
+                if error.effect == "none" and not shelf._handle.closed:
+                    with ledger(shelf.root, write=True) as db:
+                        db.execute("UPDATE owner SET intent=NULL")
+                    raise ConsumerError(error.code, stage="history") from error
+                raise
+            _install(shelf, successor, result.cas_binding)
+        _complete(shelf, doc)
+        return replace(issued, cas_binding=shelf._cas) if issued else None
+    except BaseException as error:
+        if (
+            isinstance(error, ConsumerError)
+            and error.effect == "none"
+            and not status_pending(shelf)
+        ):
+            raise
+        # No read or mutation may pass this facade after uncertain disposition.
+        shelf.close()
+        if not isinstance(error, Exception):
+            raise
+        raise _recovery() from error
+
+
+def _install(shelf: Shelf, path: Path, expected: StoreIdentity) -> None:
+    from biblios.shelf import NAMESPACE_LOCK
+
+    ns = shelf.namespace_root
+    handle = open_namespace(ns, path, LocalSession(ns, path, shelf.root / NAMESPACE_LOCK))
+    try:
+        info = handle.info()
+        if info.namespace_id != shelf._namespace_id or info.cas != expected:
+            raise _recovery()
+        shelf._handle = handle
+        shelf._cas = info.cas
+        if shelf._layout:
+            shelf._layout = replace(shelf._layout, castle_root=path, expected_cas=info.cas)
+    except BaseException:
+        handle.close()
+        raise
+
+
+def status_pending(shelf: Shelf) -> bool:
+    with ledger(shelf.root) as db:
+        return _state(db, shelf.shelf_id)[2] is not None
+
+
+def _complete(shelf: Shelf, doc: dict) -> None:
+    from biblios.history import _finish
+
+    if doc["cutover"]:
+        result = namespace_operation(shelf._handle, doc["operation_id"])
+        if (
+            result.state != "retired"
+            or result.result is None
+            or result.result.kind != "excise"
+            or result.result.cas_binding != shelf._cas
+            or result.result.revision_before != doc["revision"]
+        ):
+            raise _recovery()
+    binding = shelf.local_binding()
+    _, residue = _finish(binding, doc, shelf._cas.epoch_id)
+    _check_artifacts(binding)
+    if any(count for _, count in residue):
+        raise _recovery()
+    # A completed caller transition belongs to its original epoch. A later
+    # authorized local cutover supersedes that marker, never a pending one.
+    marker = shelf.palace_store / "consumer-excision.json"
+    if doc["cutover"] and marker.exists():
+        record = json.loads(marker.read_text())
+        if record["state"] != "complete" or record["epoch_id"] != doc["expected"]["epoch_id"]:
+            raise _recovery()
+        marker.unlink()
+    with ledger(shelf.root, write=True) as db:
+        if _state(db, shelf.shelf_id)[2] != doc:
+            raise _recovery()
+        db.executemany("DELETE FROM edits WHERE operation=?", ((v,) for v in doc["finished"]))
+        db.executemany("DELETE FROM edits WHERE content=?", ((v,) for v in doc["content_ids"]))
+        db.execute("DELETE FROM retained")
+        db.executemany("INSERT INTO retained VALUES(?,?,?)", doc["retained"])
+        db.executemany("INSERT INTO retired VALUES(?,?,?,?,?,?)", doc["receipts"])
+        db.execute("UPDATE owner SET castle=?,intent=NULL,failure=NULL", (shelf.castle_root.name,))
+
+
+@contextmanager
+def writer(root: Path) -> Iterator[None]:
+    # Called under the stable shelf lock. Never wait for an indexer holding the
+    # writer and waiting for that same lock to finish a provider call.
+    from biblios.shelf import PALACE_DIR
+
+    palace = root / PALACE_DIR
+    _fixed_paths(root, palace)
+    try:
+        with writer_lock(palace, operation="shelf cleanup", timeout=0):
+            yield
+    except WriterLockTimeout as error:
+        raise ConsumerError("writer-busy", stage="history") from error
+
+
+def remove(shelf: Shelf, request: MutationRequest) -> MutationResult:
+    with shelf._mutex:
+        shelf._refuse_if_sealed()
+        if reason := _custody(shelf):
+            raise ConsumerError(reason, stage="history")
+        with writer(shelf.root):
+            try:
+                result = _batch(shelf, request)
+            except NamespaceError as error:
+                raise ConsumerError(error.code, stage="history", effect=error.effect) from error
+            if result is None:
+                raise _recovery()
+            return result
+
+
+def recover(root: Path, manifest: ShelfManifest) -> None:
+    """Resume only the exact locally authorized transition. Never guess a root."""
+    from biblios.shelf import NAMESPACE_DIR, NAMESPACE_LOCK, Shelf
+
+    if manifest.schema != MANAGED_SCHEMA:
+        return
+    with ledger(root) as db:
+        namespace, leaf, doc = _state(db, manifest.shelf_id)
+    if not doc:
+        return
+    if (
+        manifest.mode != "dynamic"
+        or doc["predecessor"] != leaf
+        or (doc["namespace"] != namespace or doc["shelf"] != manifest.shelf_id)
+    ):
+        raise _recovery()
+    ns = root / NAMESPACE_DIR
+    lock = root / NAMESPACE_LOCK
+    predecessor = _location(root, leaf)
+    expected = StoreIdentity(**doc["expected"])
+    token = doc["operation_id"]
+    with writer(root):
+        for store in (ns, predecessor, root / "palace", root / "mirror", root / "scratch"):
+            _check_tree(store)
+        if doc["cutover"]:
+            _check_tree(_location(root, "castle-" + token))
+        _ready(root / "palace", root / "mirror")
+        with ledger(root) as db:
+            if _state(db, manifest.shelf_id) != (namespace, leaf, doc):
+                raise _recovery()
+        # Ordinary admission can prove the process stopped before Castle
+        # reserved the operation. A refusal is never evidence of that fact.
+        original = None
+        try:
+            original = open_namespace(ns, predecessor, LocalSession(ns, predecessor, lock))
+        except NamespaceError:
+            if not doc["cutover"]:
+                raise _recovery() from None
+        if original is not None:
+            with Shelf(root, manifest, original) as shelf:
+                if (
+                    shelf._namespace_id != namespace
+                    or shelf._cas != expected
+                    or shelf.revision != doc["revision"]
+                ):
+                    raise _recovery()
+                if not doc["cutover"]:
+                    _complete(shelf, doc)
+                elif namespace_operation(original, token).state == "unknown":
+                    with ledger(root, write=True) as db:
+                        db.execute("UPDATE owner SET intent=NULL")
+                else:
+                    raise _recovery()
+                return
+        successor = _location(root, "castle-" + token)
+        result = recover_namespace(
+            ns,
+            predecessor,
+            LocalSession(ns, predecessor, lock),
+            {
+                "predecessor_root": predecessor,
+                "successor_root": successor,
+                "operation_id": token,
+                "expected_predecessor": expected,
+                "action": "resume",
+            },
+        )
+        handle = open_namespace(ns, successor, LocalSession(ns, successor, lock))
+        with Shelf(root, manifest, handle) as shelf:
+            if shelf._namespace_id != namespace or shelf._cas != result.cas_binding:
+                raise _recovery()
+            _complete(shelf, doc)
+
+
+def _attempt(shelf: Shelf) -> None:
+    try:
+        with writer(shelf.root):
+            _batch(shelf, None)
+    except Exception as error:
+        code = (
+            error.code if isinstance(error, (ConsumerError, NamespaceError)) else "cleanup-failed"
+        )
+        if code not in _BUSY:
+            with ledger(shelf.root, write=True) as db:
+                db.execute("UPDATE owner SET failure=?", (code,))
+        if isinstance(error, ConsumerError):
+            raise
+        raise ConsumerError(code, stage="history", effect="recovery-required") from error
+
+
+def drain(shelf: Shelf) -> CleanupStatus:
+    """Synchronously finish the work present at admission, or raise a typed refusal."""
+    with shelf._mutex:
+        shelf._refuse_if_sealed()
+        while (current := status(shelf)).pending:
+            if reason := _custody(shelf):
+                raise ConsumerError(reason, stage="history")
+            _attempt(shelf)
+        return current
+
+
+def wake(shelf: Shelf) -> None:
+    """Coalesce from the first edit. A busy reader/writer defers one batch."""
+    if (
+        shelf._closed
+        or shelf._handle.read_only
+        or _custody(shelf)
+        or shelf.sealed
+        or shelf._cleanup_timer is not None
+    ):
+        return
+
+    def work() -> None:
+        with shelf._mutex:
+            shelf._cleanup_timer = None
+            if shelf._closed or shelf.sealed:
+                return
+            try:
+                if not status(shelf).pending:
+                    return
+                _attempt(shelf)
+                if status(shelf).pending:
+                    wake(shelf)
+            except ConsumerError as error:
+                if error.code in _BUSY:
+                    wake(shelf)
+
+    timer = threading.Timer(_DELAY, work)
+    timer.daemon = True
+    shelf._cleanup_timer = timer
+    timer.start()
+
+
+def resume(shelf: Shelf) -> None:
+    if shelf._layout is None:
+        from biblios.binding import validate_disposition
+
+        validate_disposition(shelf.palace_store, shelf._cas.epoch_id)
+    if shelf.manifest.schema == MANAGED_SCHEMA:
+        with ledger(shelf.root) as db:
+            namespace, path, intent = _state(db, shelf.shelf_id)
+            if (
+                namespace != shelf._namespace_id
+                or intent
+                or path != str(shelf.castle_root.resolve().relative_to(shelf.root))
+            ):
+                raise _recovery()
+        if status(shelf).pending:
+            wake(shelf)
+
+
+@contextmanager
+def locked(shelf: Shelf, control: CallControl | None, stage: Stage) -> Iterator[None]:
+    """Bound waiting for a running cutover without holding the lock over a callback."""
+    lock = shelf._mutex
+    if control is None or (control.deadline is None and control.cancelled is None):
+        with lock:
+            yield
+        return
+    if not lock.acquire(blocking=False):
+        while True:
+            control.check(stage)
+            wait = 0.05
+            if control.deadline is not None:
+                wait = min(wait, max(0.0, control.deadline - time.monotonic()))
+            if lock.acquire(timeout=wait):
+                break
+    try:
+        yield
+    finally:
+        lock.release()
+
+
+@contextmanager
+def searching(shelf: Shelf, control: CallControl | None = None) -> Iterator[None]:
+    """A Palace snapshot can span scoring. Never compact underneath one."""
+    with locked(shelf, control, "search"):
+        if shelf._closed:
+            raise ConsumerError("closed", stage="search")
+        shelf._searches += 1
+    try:
+        yield
+    finally:
+        with shelf._mutex:
+            shelf._searches -= 1

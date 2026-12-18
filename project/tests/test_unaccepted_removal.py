@@ -16,7 +16,7 @@ from biblios.consumer import BoundShelf
 from biblios.core import StageRefused
 from biblios.derived import VOLATILE_NAME
 from biblios.testing import HashEmbedder
-from tests.support import make_shelf
+from tests.support import legacy_remove, make_shelf
 from tests.test_core import _bring, _Holding
 
 
@@ -81,7 +81,7 @@ def test_the_cores_own_first_mirror_is_retired_by_an_authenticated_removal_stage
     embedder = HashEmbedder()
     authority = _Origin()
     entry_id, mirror, staged = _unaccepted(shelf, settings, embedder, authority)
-    removal_op = shelf.remove("notes/a.md")
+    removal_op = legacy_remove(shelf, "notes/a.md")
     calls = len(embedder.calls)
     done = _bring(shelf, settings, embedder, entry_id, authority)
     assert done.outcome(entry_id).outcome == "removed" and len(embedder.calls) == calls
@@ -115,7 +115,7 @@ def test_a_lost_removal_result_is_re_presented_without_another_effect(shelf):
     embedder = HashEmbedder()
     authority = _Origin()
     entry_id, mirror, _staged = _unaccepted(shelf, settings, embedder, authority)
-    shelf.remove("notes/a.md")
+    legacy_remove(shelf, "notes/a.md")
     done = _bring(shelf, settings, embedder, entry_id, authority)
     (stage,) = done.accepted
     retained = _retained(mirror)
@@ -133,7 +133,7 @@ def test_bytes_that_are_not_the_cores_own_first_mirror_never_move(shelf):
     authority = _Origin()
     entry_id, mirror, _ = _unaccepted(shelf, settings, embedder, authority)
     mirror.write_bytes(b"# mine\n\nthe user's own words\n")
-    shelf.remove("notes/a.md")
+    legacy_remove(shelf, "notes/a.md")
     out = _bring(shelf, settings, embedder, entry_id, authority)
     assert (out.outcome(entry_id).outcome, out.outcome(entry_id).code) == (
         "removed",
@@ -153,7 +153,7 @@ def test_a_forged_first_mirror_record_moves_nothing_without_the_callers_origin(s
     entry_id, mirror, _ = _unaccepted(shelf, settings, embedder, authority)
     users = b"# mine\n\nnot the core's bytes\n"
     mirror.write_bytes(users)
-    shelf.remove("notes/a.md")
+    legacy_remove(shelf, "notes/a.md")
     volatile = BoundShelf(shelf.local_binding(), shelf).binding.palace_root / VOLATILE_NAME
     with sqlite3.connect(volatile) as conn:
         assert conn.execute(
@@ -206,7 +206,7 @@ def test_a_removed_entrys_pending_publication_is_never_promoted_served_or_revive
     (pending,) = pending_stages(bound).stages
     mirror = shelf.mirror_path(entry_id)
     staged = mirror.read_bytes()
-    shelf.remove("notes/a.md")
+    legacy_remove(shelf, "notes/a.md")
     caller.members.discard(entry_id)
     caller.release = True  # releasing promotion is no current authorization
     for _ in range(2):

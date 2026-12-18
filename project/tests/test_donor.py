@@ -11,7 +11,13 @@ import pytest
 
 from biblios.curation import CreateDirectory, CreateFile, CurationRequest, DeleteEntry
 from biblios.testing import HashEmbedder, OverlapReranker
-from tests.consumer_fixtures import ADDED, consumer_fixture, identifier, lane_pipeline
+from tests.consumer_fixtures import (
+    ADDED,
+    consumer_fixture,
+    identifier,
+    lane_pipeline,
+    legacy_curate,
+)
 
 
 def _pipeline(fixture, calls: list, embedder: HashEmbedder):
@@ -110,8 +116,9 @@ def test_a_nominated_duplicate_reuses_its_name_row_only_for_a_complete_identical
         mirror = fixture.bound._shelf.mirror_path(destination).read_text()
         assert mirror == fixture.bound._shelf.mirror_path(source).read_text()
         assert mirror.startswith("# Body\n\nLighthouse lens maintenance.\n") and name not in mirror
-        fixture.bound.curate(
-            CurationRequest(identifier(), fixture.bound.view.revision, DeleteEntry(source))
+        legacy_curate(
+            fixture.bound,
+            CurationRequest(identifier(), fixture.bound.view.revision, DeleteEntry(source)),
         )
         removed = fixture.bound.derive(pipeline, source, operation_id=identifier())
         assert removed.outcome(source).outcome == "removed"
@@ -169,8 +176,9 @@ def test_donor_eligibility_uses_actual_ordered_inputs_and_current_same_shelf_vie
             0
         ]
         if case == "missing":
-            fixture.bound.curate(
-                CurationRequest(identifier(), fixture.bound.view.revision, DeleteEntry(source))
+            legacy_curate(
+                fixture.bound,
+                CurationRequest(identifier(), fixture.bound.view.revision, DeleteEntry(source)),
             )
         elif case == "different-input":
             pipeline.input_view = lambda plan: ["prefix:" + row.body for row in plan.rows]

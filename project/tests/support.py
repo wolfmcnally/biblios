@@ -79,3 +79,38 @@ def make_shelves(
         for name in names
     ]
     return shelves, settings
+
+
+def legacy_remove(shelf: Shelf, path: str, *, operation_id: str | None = None):
+    """Create the public Castle deletion and pending grant written by 0.7.3."""
+    from biblios.shelf import _mutation, _split
+
+    entry = shelf.stat(path)
+    token = shelf._request_id(operation_id, "remove", path=_split(path))
+    result = logical_delete(shelf, entry.entry_id, token, entry.kind == "directory")
+    return _mutation(result, {"entry_id": entry.entry_id}, replayed=False)
+
+
+def logical_delete(shelf: Shelf, entry_id: str, token: str, subtree: bool = False):
+    """External logical deletion remains supported. No automatic cleanup is authorized."""
+    from castle.namespace import MutationRequest, execute_namespace
+
+    from biblios.curation import creation_intents
+    from biblios.derived import VolatileStore
+
+    with shelf._mutex:
+        kind = "delete-subtree" if subtree else "delete-entry"
+        args = {"entry_id": entry_id}
+        request = MutationRequest(
+            shelf._namespace_id, shelf._cas, shelf.revision, token, kind, args
+        )
+        volatile = VolatileStore(shelf.palace_store)
+        try:
+            volatile.record_intents(
+                token, shelf.revision, creation_intents(kind, args, shelf._live())
+            )
+            result = execute_namespace(shelf._handle, request, {})
+            volatile.grant(token, result)
+            return result
+        finally:
+            volatile.close()

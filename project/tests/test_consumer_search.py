@@ -27,7 +27,13 @@ from biblios.control import CallControl, ConsumerError
 from biblios.curation import CurationRequest, DeleteEntry, RelocateEntry, ReplaceContent
 from biblios.history import ExcisionRequest, ExcisionSelection, recover_excision
 from biblios.testing import HashEmbedder, OverlapReranker
-from tests.consumer_fixtures import consumer_fixture, identifier, indexed_fixture, inventory
+from tests.consumer_fixtures import (
+    consumer_fixture,
+    identifier,
+    indexed_fixture,
+    inventory,
+    legacy_curate,
+)
 
 
 @pytest.mark.parametrize("damage", ("missing", "corrupt", "certificate"))
@@ -227,10 +233,10 @@ def test_a_hit_changed_during_the_query_is_answered_as_a_search_after_the_change
             "replace": ReplaceContent(entry.entry_id, b"different body"),
             "delete": DeleteEntry(entry.entry_id),
         }[mutation]
-        result = fixture.bound.curate(
-            CurationRequest(identifier(), fixture.bound.view.revision, action)
+        result = legacy_curate(
+            fixture.bound, CurationRequest(identifier(), fixture.bound.view.revision, action)
         )
-        performed.append(result.mutation.revision_after)
+        performed.append(result.revision_after)
 
     class AfterRetrieval(OverlapReranker):
         # After retrieval, before the per-hit check: the window where the retrieved

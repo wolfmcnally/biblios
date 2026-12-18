@@ -16,7 +16,7 @@ from biblios.control import CallControl, ConsumerError
 from biblios.curation import CurationRequest, DeleteEntry, RelocateEntry, ReplaceContent
 from biblios.history import ExcisionRequest, ExcisionSelection
 from biblios.testing import HashEmbedder, OverlapReranker
-from tests.consumer_fixtures import consumer_fixture, identifier, lane_pipeline
+from tests.consumer_fixtures import consumer_fixture, identifier, lane_pipeline, legacy_curate
 
 
 class HeldEmbedder(HashEmbedder):
@@ -161,7 +161,9 @@ def test_a_source_change_during_the_provider_window_is_never_published_over(
             "replace": ReplaceContent(entry, b"changed bytes"),
             "delete": DeleteEntry(entry),
         }[change]
-        fixture.bound.curate(CurationRequest(identifier(), fixture.bound.view.revision, mutation))
+        legacy_curate(
+            fixture.bound, CurationRequest(identifier(), fixture.bound.view.revision, mutation)
+        )
         held.release.set()
         writer.join()
         assert not writer.errors and _outcome(writer.result[0], entry) == ("pending", "stale-view")

@@ -1,6 +1,8 @@
 # Biblios
 
-Portable knowledge bases called shelves, searched alone or federated in a stack. Version 0.7.3 runs every shelf through one indexing core that publishes each entry on its own, can return one result per source when the consumer asks, can serve a long-lived process's searches from Palace's exact in-memory vector cache when the consumer opts in (with the same answer and memory figures at every scope), reports a definite provider throttle as pending work rather than a failure, treats mirrors as the user's own files, checks every search hit against what was accepted for it, and makes excision remove the selected text from every Biblios-managed store. The Python library and thin 23-command CLI remain available. Biblios is experimental. Bug fixes preserve released interfaces, configuration and supported shelves. The generic consumer library lane adds explicit binding, retry, injected conversion, strict search and finite retained-content/excision coordination; see [ADOPTION.md](ADOPTION.md). The CLI does not expose excision; remove remains logical deletion and retains bytes in Castle. MCP is not included. A shelf has no security boundary of its own.
+Biblios builds portable knowledge bases called shelves. Search one shelf or federate several in a stack. Use the Python library or the 25-command CLI. The [adoption guide](ADOPTION.md) covers application integration, storage, retry and search. Protect the files and access to them yourself. MCP is not included.
+
+**Removal is permanent on every supported shelf in this checkout.** It erases the selected entry and its history, including edited mirrors and index records. It deletes stored bytes once no independent owner needs them. Replacing a file hides the old version immediately and queues erasure in batches. Upgrade all readers and save anything you need independently before using these operations. See [updating](RELEASE.md#update-and-uninstall) before adopting this change from 0.7.3.
 
 ## Install
 
@@ -14,9 +16,9 @@ uv sync --locked --managed-python
 uv run --locked --managed-python python -c "import biblios; print(biblios.__version__)"
 ```
 
-Expected checkout version: `0.7.3`. The package names published release tags for the substrate libraries; the lockfile records their exact resolved commits. A new installation needs GitHub and the package index. The wheel also records those exact Git requirements; installers need Git as well as access to those sources. No private account configuration or AI coding harness is required.
+The source checkout pins its dependencies to exact Git revisions in the lockfile. A new installation needs GitHub and the package index. The wheel also records those exact Git requirements; installers need Git as well as access to those sources. No private account configuration or AI coding harness is required.
 
-Download the wheel from the [0.7.3 release](https://github.com/wolfmcnally/biblios/releases/tag/v0.7.3), create a separate environment and install it:
+The [0.7.3 wheel](https://github.com/wolfmcnally/biblios/releases/tag/v0.7.3) predates permanent removal and cannot open shelves upgraded by this checkout. To use that earlier release separately, create an environment and install its wheel.
 
 ```sh
 uv venv --python 3.12 .venv
@@ -68,9 +70,13 @@ uv run --locked --managed-python biblios init --shelf my-shelf --config config/s
 uv run --locked --managed-python biblios add --shelf my-shelf notes.txt notes.txt --json
 ```
 
-Run `reconcile` with the same explicit configuration before searching newly stored content. It uses the declared provider and reports progress to stderr; a remote provider may transmit content and incur charges. Every command accepts `--json`; download bytes become base64 in JSON, or exact bytes without it. `download --output FILE` saves a source. Move and copy take complete destination paths including the new name. A copy gets one first mirror, converted from its source, at the next reconcile; `grant PATH` gives a never-converted entry its first mirror explicitly. `reconcile --entry ENTRY_ID` brings named entries current after a mirror edit, and `reconcile --sweep` looks for edits it has not observed. Mirrors are yours to edit: reconcile re-indexes an edited mirror and never re-converts over it; replacing a file converts the new bytes and keeps the previous mirror under a retained name. `verify` reports any mirror it cannot index.
+Run `reconcile` with the same explicit configuration before searching newly stored content. It uses the declared provider and reports progress to stderr; a remote provider may transmit content and incur charges. Every command accepts `--json`; download bytes become base64 in JSON, or exact bytes without it. `download --output FILE` saves a source. Move and copy take complete destination paths including the new name. A copy gets one first mirror, converted from its source, at the next reconcile; `grant PATH` gives a never-converted entry its first mirror explicitly. `reconcile --entry ENTRY_ID` brings named entries current after a mirror edit, and `reconcile --sweep` looks for edits it has not observed. Mirrors are yours to edit: reconcile re-indexes an edited mirror and never re-converts over it; replacing a file converts the new bytes and allows cleanup to erase earlier generated mirrors. Save separately edited content independently before removal. `verify` reports any mirror it cannot index.
 
 ## Troubleshooting and safety
+
+**Finish pending erasure.** An interactive `update` reports queued edits on the terminal. A short command can finish before the background worker runs. Check `shelf.cleanup_status()` or run `biblios cleanup-status --shelf DIRECTORY`. On a writable local shelf use `shelf.drain_cleanup()` or `biblios drain-cleanup --shelf DIRECTORY` to finish pending work. Inspect any failure. Neither command indexes the replacement or needs a model. JSON responses keep their usual fields.
+
+**Removal refused because other history would be affected.** On `historical-members-retained` or `snapshot-member-retained`, leave that history in place and remove individual live files, or use the [bound library procedure](ADOPTION.md#when-a-removal-would-erase-other-history) to review the complete selection. The CLI cannot authorize a wider purge.
 
 **A stored document is missing from search.** In versions 0.7.0 through 0.7.3, a write during indexing or a request to index only selected entries could leave another entry out of search even when status reported the shelf current. The fix keeps pending changes discoverable without changing the shelf format. An omission already recorded by the old code can still need repair. On a writable shelf, run `reconcile --entry ENTRY_ID` for a known missing entry or `reconcile --sweep` to check the whole shelf, using your usual shelf and configuration options. Inspect the per-entry outcomes and search again. A sweep can discover other changes and incur provider charges.
 

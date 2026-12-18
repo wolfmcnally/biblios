@@ -14,7 +14,7 @@ from palace.settings import initialize_store
 from biblios import BibliosError, MixedIdentityError, open_stack
 from biblios.stack import member_identity
 from biblios.testing import HashEmbedder, OverlapReranker
-from tests.support import GUIDE, NOTES, OPENROUTER_SETTINGS_TEXT, TIDE, make_shelves
+from tests.support import GUIDE, NOTES, OPENROUTER_SETTINGS_TEXT, TIDE, legacy_remove, make_shelves
 
 
 def test_stack_search_attributes_hits_and_reranks_once(tmp_path: Path) -> None:
@@ -165,7 +165,7 @@ def test_dead_entry_hit_is_refused_and_reported_by_shelf(tmp_path: Path) -> None
         a.reconcile(settings, embedder=embedder)
         b.reconcile(settings, embedder=embedder)
         federated = open_stack([a, b])
-        b._mutate("delete-entry", {"entry_id": tide.entry_id}, operation_id=None)
+        legacy_remove(b, "tide.txt")
         result = federated.search("spring tides new moon", embedder=embedder, rerank=False)
         assert (b.shelf_id, tide.entry_id) in {(w.shelf_id, w.entry_id) for w in result.withheld}
         assert all(hit.entry_id != tide.entry_id for hit in result.hits)

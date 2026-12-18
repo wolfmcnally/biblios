@@ -67,11 +67,13 @@ Every command requires `--shelf DIRECTORY`. Namespace paths refer to entries ins
 | `init --name NAME --config FILE --config-root ROOT` | Create a shelf; optional `--description TEXT`. |
 | `add PATH FILE` | Store exact bytes; optional repeated `--tag TAG`, repeated `--date NAME=VALUE`, `--media-type TYPE`, `--allow-duplicate`. |
 | `mkdir PATH` | Create a directory. |
-| `update PATH FILE` | Replace bytes while keeping the entry id. |
+| `update PATH FILE` | Replace bytes under the same entry ID and queue cleanup of the old version. |
 | `rename PATH NAME` | Change an entry's name. |
 | `move PATH DESTINATION` | Move to a full destination path. |
 | `copy PATH DESTINATION` | Copy to a full destination path under new entry ids. |
-| `remove PATH` | Remove from the live tree; stored bytes remain. |
+| `remove PATH` | Permanently erase the file or live subtree, its mirrors and index data, and last-owned source bytes. |
+| `cleanup-status` | Show pending edits, retained contents, the last failure and whether recovery is required. |
+| `drain-cleanup` | Finish pending cleanup on a writable local shelf. |
 | `ls [PATH]` | List a directory, defaulting to the root. |
 | `stat PATH` | Read a live entry. |
 | `tags PATH` | Read its tags. |
@@ -96,4 +98,20 @@ Every command accepts `--json`. JSON preserves the complete library result with 
 
 Success returns exit status 0. A library or filesystem refusal, or a failed verification report, returns 1. Invalid arguments return 2. Diagnostics and reconciliation progress go to stderr; result data goes to stdout. Each operation closes every shelf handle it opens, including after an error.
 
-Sealed shelves refuse mutations and reconciliation. Seal only after `status` shows the index is current; unseal before further curation. Conditional excision remains deferred until its exposed scope and library contract are settled. No excision command is shipped.
+## Removal and replacement
+
+**Back up what you need before removing or replacing an entry, including on shelves created by older versions.** Removal includes edited and retained mirrors. It leaves independent copies intact. A replacement stops serving its previous contents at once. Erasure can outlive the command because cleanup batches changes while the writer is open. Interactive `update` reports queued edits on the terminal. With `--json` or redirected diagnostics, check the count separately.
+
+```sh
+./bin/python -m biblios cleanup-status --shelf my-shelf --json
+```
+
+Inspect `pending` and `last_failure`. To finish queued disposal before closing a short-lived writer, allow enough space to copy the retained store and compact the index, then run this command with exclusive local access.
+
+```sh
+./bin/python -m biblios drain-cleanup --shelf my-shelf --json
+```
+
+A zero `pending` count with no failure or recovery flag means no queued work remains. `retained` counts old contents still held, for example by snapshots. After interruption keep the whole directory together. Reopening with the local owner verifies the transition before use. Preserve the original request and operation ID on refusal. See [storage and recovery](consumer_adoption.md#coordinate-history-and-cutover).
+
+Sealed shelves refuse mutation and reconciliation. Bring the index current before sealing and unseal before further curation. If `historical-members-retained` or `snapshot-member-retained` blocks removal, preserve the history and remove individual live files. A wider selection requires the bound library. Follow “When a removal would erase other history” in the distribution's `ADOPTION.md` before authorizing it.
