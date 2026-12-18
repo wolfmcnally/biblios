@@ -1,6 +1,6 @@
 # Policy: Backward compatibility
 
-Biblios has external users. As of 2026-12-17 the operator ended the greenfield rule. The current baseline is the contract shipped in 0.7.3, including earlier supported callers, data and upgrade paths. Carry the supported contract forward with each release. A pre-1.0 version number grants no exception.
+Biblios has external users. As of 2026-12-17 the operator ended the greenfield rule. The baseline is the latest published contract, including earlier supported callers, data and upgrade paths. The scope of the 1.0.0 change to the 0.7.3 baseline is recorded below. Carry the supported contract forward with each release. A pre-1.0 version number grants no exception.
 
 ## Preserve the released contract
 

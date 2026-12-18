@@ -1,8 +1,10 @@
 # Biblios
 
-Biblios builds portable knowledge bases called **shelves**. Each shelf keeps exact source files, a file tree, Markdown mirrors and a searchable index in one directory. Search one shelf or federate several as a **stack**, with each result identifying its shelf and source. Curate a live shelf while its index catches up, or seal it and carry a read-only copy elsewhere.
+When a message changes, search should stop quoting the old wording. The other messages and their attachments should still be easy to find.
 
-**Removal is permanent in this checkout, including on older shelves.** It erases the selected history, edited mirrors, index records and last-owned source bytes. Replacement hides the previous content immediately and schedules cleanup. Upgrade readers together and preserve independent copies before adopting this [retention change](project/RELEASE.md#update-and-uninstall).
+Biblios keeps files, live tables and a search index together in a directory called a **shelf**. Edit a row and read the correction immediately. Search hides the old text while it indexes the new version. Search several shelves together as a **stack**, or seal one for read-only use on another machine.
+
+**Biblios 1.0.0 removes data permanently, including on older shelves.** It erases the selected history, edited mirrors, index records and last-owned source bytes. Replacement hides the previous content immediately and schedules cleanup. Upgrade readers together and preserve independent copies before adopting this [retention change](project/RELEASE.md#update-and-uninstall).
 
 The Python library and 25-command CLI preserve [released behavior](policies/backward-compatibility.md) outside that change. See the [application integration guide](project/ADOPTION.md) for binding, retry and history. MCP is not included. A shelf provides no encryption, authentication or authorization. Protect sensitive material in the surrounding application and storage.
 
@@ -24,7 +26,7 @@ cd biblios
 ./bin/setup
 ```
 
-Setup installs the locked environment and probes its dependencies. A new installation needs access to GitHub and the Python package index. The lockfile pins all four substrate libraries to exact Git commits. An unrelated index package with the same name is not a replacement. See the [standalone package instructions](project/README.md) for a source archive or wheel.
+Setup installs the locked environment and probes its dependencies. A new installation needs access to GitHub and the Python package index. The library requires the published v1.0.0 tags of Castle, Conric, Drawbridge and Palace. The lockfile records their exact Git commits. An unrelated index package with the same name is not a replacement. See the [standalone package instructions](project/README.md) for a source archive or wheel.
 
 ## Try it
 

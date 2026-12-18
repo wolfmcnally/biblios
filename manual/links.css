@@ -1,0 +1,6 @@
+/* Keep inline links and the active chapter readable on dark backgrounds. */
+html.navy,
+html.coal {
+    --links: #68bded;
+    --sidebar-active: var(--links);
+}

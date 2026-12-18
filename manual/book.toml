@@ -16,7 +16,7 @@ on_failure = "bail"
 
 [output.html]
 site-url = "/biblios/"
-additional-css = ["mdbook-admonish.css"]
+additional-css = ["mdbook-admonish.css", "links.css"]
 
 [output.html.playground]
 runnable = false

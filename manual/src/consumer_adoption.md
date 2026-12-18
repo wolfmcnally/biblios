@@ -10,13 +10,13 @@ Keep mounts and ancestor directories stable until close. Read-only access is ava
 
 ## Keep the original request
 
-Use typed `CurationRequest` actions with a caller UUIDv4 and expected revision. The coordinator serializes mutations and refuses new stale work before content staging. A completed exact retry returns its original result; changing the request under the same ID refuses. Imports reserve a complete creation-only tree, including empty directories. They do not create a general mixed-operation transaction system.
+Use typed `CurationRequest` actions with a caller UUIDv4 and expected revision. The coordinator serializes mutations and refuses new stale work before content staging. An exact retry returns its original result or a redacted receipt after excision. Changing the request under the same ID causes a conflict. Imports reserve a complete creation-only tree, including empty directories. They do not create a general mixed-operation transaction system.
 
 Source payload bounds and Castle's canonical metadata-request bound are separate. Use `bound.curate(request, settings=settings)` with [composed configuration](getting_started.md) to apply `biblios.max_file_bytes` to create, replace, import and copy. The per-source-file default is 100 MiB (104857600 bytes), including calls that omit settings; an override must be a positive integer byte count. Supply the intended settings on each call. Import/copy aggregate payload is limited to the larger of 64 MiB and the configured per-file allowance. The remaining envelope is 100 files, 100 folders and 255 UTF-8 bytes per name, subject to namespace capacity and validity. Inspect actual durable status after uncertainty; do not replace an unknown operation with a new ID.
 
 ## Supply and fence providers
 
-Converters receive exact bytes, declared media type, display name and explicit scratch. Renderers and model providers are supplied explicitly; the library does not start services or choose a replacement provider. Completed durable callbacks replay without repeated effects. A dispatched callback with no durable result is uncertain and needs consumer-controlled reconciliation before retry.
+Converters receive the source bytes, media type and a scratch directory. The filename stays in the shelf’s namespace. Renderers and model providers are supplied explicitly; the library does not start services or choose a replacement provider. Completed durable callbacks replay without repeated effects. A dispatched callback with no durable result is uncertain and needs consumer-controlled reconciliation before retry.
 
 Strict search returns no degraded answer after provider/storage failure. A stack includes only its supplied members and uses one Palace union rerank. Namespace, content and mirror identities are checked through completion. Cancellation and monotonic deadlines reject late results cooperatively; they do not kill arbitrary synchronous Python. Close refuses while provider work remains active, and caller-owned providers stay caller-owned.
 
@@ -27,8 +27,12 @@ Use a directory shelf or an owned writable local binding. Keep one owner and let
 Use the directory shelf's ordinary reconciliation or supply an embedder to `reconcile_rows` on either client. For a busy shelf, run the optional coalescing service while accepting writes. It shares the approved local index, calls the supplied embedder and waits for active work on context exit.
 
 ```python
-with bound.row_worker(embedder=embedder):
-    state = bound.wait_indexed(receipt, timeout=30)
+with bound.row_worker(
+    embedder=embedder,
+):
+    state = bound.wait_indexed(
+        receipt, timeout=30
+    )
     progress = bound.status().tables
 ```
 
@@ -56,7 +60,7 @@ Pass `distinct=DistinctSources()` to bound single-shelf or stack search to get a
 
 ## Declare finite resource envelopes
 
-Conversion output can be much larger than its source. Body and mirror defaults remain 4 MiB and 8 MiB; a `DerivationPolicy` may explicitly declare larger positive bounds up to 512 MiB each. The complete checkpoint must independently fit within 512 MiB of encoded UTF-8 JSON, including escaped text and vectors. Reads check this boundary before parsing; an oversized write preserves the previous checkpoint and reports recovery required. The row ceiling remains 16,384.
+Conversion output can be much larger than its source. Body and mirror defaults remain 4 MiB and 8 MiB; a `DerivationPolicy` may explicitly declare larger positive bounds up to 512 MiB each. The complete checkpoint must independently fit within 512 MiB of encoded UTF-8 JSON, including escaped text and vectors. Reads check this boundary before parsing; an oversized write preserves the previous checkpoint and reports recovery required. Each file stage admits up to 16,384 chunks. This limit applies to indexing one file, independently of live table size.
 
 `ConsumerPipeline(max_snapshot_bytes=128 * 1024 * 1024)` is an example of an explicit larger snapshot allowance; the default remains 64 MiB. This separate resource budget applies consistently to donor, destination, replay, publication and final readback. It does not change semantic policy identity. Changing body, mirror or chunk declarations under an original operation ID still changes that request.
 

@@ -1,10 +1,14 @@
 # Biblios
 
-Biblios builds portable knowledge bases called shelves. Search one shelf or federate several in a stack. Use the Python library or the 25-command CLI. The [adoption guide](ADOPTION.md) covers application integration, storage, retry and search. Protect the files and access to them yourself. MCP is not included.
+When a message changes, search should stop quoting the old wording. The other messages and their attachments should still be easy to find.
 
-**Removal is permanent on every supported shelf in this checkout.** It erases the selected entry and its history, including edited mirrors and index records. It deletes stored bytes once no independent owner needs them. Replacing a file hides the old version immediately and queues erasure in batches. Upgrade all readers and save anything you need independently before using these operations. See [updating](RELEASE.md#update-and-uninstall) before adopting this change from 0.7.3.
+Biblios keeps files, live tables and a search index together in a directory called a **shelf**. Edit a row and read the correction immediately. Search hides the old text while it indexes the new version. Search several shelves together as a **stack**, or seal one for read-only use on another machine. Use the Python library to edit and search rows. The 25-command CLI supports files, cleanup, verification and sealing. See the [adoption guide](ADOPTION.md) for the API and recovery procedures. Applications protect their own files and control access. MCP is not included.
+
+**Biblios 1.0.0 removes data permanently on every supported shelf.** It erases the selected entry and its history, including edited mirrors and index records. It deletes stored bytes once no independent owner needs them. Replacing a file hides the old version immediately and queues erasure in batches. Upgrade all readers and save anything you need independently before using these operations. See [updating](RELEASE.md#update-and-uninstall) before adopting this change from 0.7.3.
 
 ## Install
+
+Keep the same Python minor version for a shelf on every machine. Castle records the Unicode version used to compare names. CPython 3.12 uses Unicode 15.0 and 3.13 uses 15.1. Switching between them can produce `namespace-format-unsupported` even with the same Biblios version. Reopen with the original runtime. A Unicode mismatch does not require a legacy migration.
 
 Use Python 3.12 or 3.13, Git and uv. macOS and Linux have been exercised; Windows is not qualified. From this directory in a source checkout or extracted source distribution:
 
@@ -16,23 +20,33 @@ uv sync --locked --managed-python
 uv run --locked --managed-python python -c "import biblios; print(biblios.__version__)"
 ```
 
-The source checkout pins its dependencies to exact Git revisions in the lockfile. A new installation needs GitHub and the package index. The wheel also records those exact Git requirements; installers need Git as well as access to those sources. No private account configuration or AI coding harness is required.
+The source package and wheel require the published v1.0.0 tags of Castle, Conric, Drawbridge and Palace. The source lockfile records the exact commits and the third-party versions. Use the locked source installation above to reproduce that set. A wheel installation resolves compatible third-party versions at install time. Installation needs access to GitHub and the Python package index. No private account configuration or AI coding harness is required.
 
-The [0.7.3 wheel](https://github.com/wolfmcnally/biblios/releases/tag/v0.7.3) predates permanent removal and cannot open shelves upgraded by this checkout. To use that earlier release separately, create an environment and install its wheel.
+For the [1.0.0 wheel](https://github.com/wolfmcnally/biblios/releases/tag/v1.0.0), download `biblios-1.0.0-py3-none-any.whl` and `SHA256SUMS` into a new directory. Compare the following result with the wheel’s line in `SHA256SUMS`. Install only if they match.
+
+```sh
+shasum -a 256 biblios-1.0.0-py3-none-any.whl
+```
 
 ```sh
 uv venv --python 3.12 .venv
 ```
 
 ```sh
-uv pip install --python .venv/bin/python biblios-0.7.3-py3-none-any.whl
+uv pip install --python .venv/bin/python biblios-1.0.0-py3-none-any.whl
 ```
 
-These paths are for macOS/Linux. See RELEASE.md for update/uninstall and reporting guidance.
+After installing the wheel, use the executable in that environment.
+
+```sh
+.venv/bin/biblios --help
+```
+
+The examples below use the source package on macOS or Linux. See RELEASE.md for update, uninstall and reporting guidance.
 
 ## Try it
 
-The installed console script and module share one interface:
+The installed console script and module share one interface. From the project directory, try either of these commands.
 
 ```sh
 uv run --locked --managed-python biblios --help

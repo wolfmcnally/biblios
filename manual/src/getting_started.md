@@ -1,12 +1,14 @@
 # Get Started
 
-This guide sets up Biblios's library and CLI from a checkout. You need Git and [uv](https://docs.astral.sh/uv/); uv installs the pinned Python 3.12 runtime itself. The checkout changes removal and replacement for existing shelves. Read [Curation](shelves_and_stacks.md#curation) before updating. Python 3.12 and 3.13 are supported; macOS and Linux have been exercised, and Windows is unqualified. No AI coding harness is needed to use the tool. MCP is not included.
+This guide sets up Biblios's library and CLI from a checkout. You need Git and [uv](https://docs.astral.sh/uv/); uv installs the pinned Python 3.12 runtime itself. Biblios 1.0.0 changes removal and replacement for existing shelves. Read [Curation](shelves_and_stacks.md#curation) before updating. Python 3.12 and 3.13 are supported; macOS and Linux have been exercised, and Windows is unqualified. No AI coding harness is needed to use the tool. MCP is not included.
 
 ## Set up the environment
 
-From the repository root, provision the locked environment:
+Keep the same Python minor version for a shelf on every machine. Castle records the Unicode version used to compare names. CPython 3.12 uses Unicode 15.0 and 3.13 uses 15.1. Switching between them can produce `namespace-format-unsupported` even with the same Biblios version. Reopen with the original runtime. A Unicode mismatch does not require a legacy migration.
 
-The complete checkout setup also needs Node v24.13.1 for its offline infrastructure checks. Install that exact version in the usual nvm layout, or set `BIBLIOS_NODE_BIN` to the absolute directory containing its `node` and `npm` executables. Setup validates this prerequisite and installs the pinned CDK CLI; it does not provision Node. The repository's `infra/README.md` describes the toolchain. For library/CLI use without contributor tooling, follow the standalone `project/README.md` installation, which needs no Node.
+The complete checkout setup also needs Node v24.13.1 for its offline infrastructure checks. Install that exact version in the usual nvm layout, or set `BIBLIOS_NODE_BIN` to the absolute directory containing its `node` and `npm` executables. Setup validates this prerequisite and installs the pinned CDK CLI; it does not provision Node. The repository's `infra/README.md` describes the toolchain. For library or CLI use without contributor tools, follow the standalone instructions in `project/README.md`. That installation needs no Node.
+
+For the full checkout, run this from the repository root.
 
 ```sh
 ./bin/setup
@@ -73,7 +75,9 @@ with init_shelf(Path("my-shelf"), settings, name="notes") as shelf:
     print(shelf.verify())
 ```
 
-Every curation call returns a typed `Mutation` naming the entry it acted on; `stat` and `resolve` read the current tree. A retry carrying the same operation id and the same request returns the original outcome; the same id with a different request is a different operation. `reconcile` processes discovered changes and reports progress through the callback. `index_status` reports lag. `search` answers from the index as it stands, says when the shelf is still indexing, and returns hits that name the entry, its current path and its heading; `read` and `download` follow a hit back to its page and its exact bytes. Without an injected embedder, Palace resolves the one the shelf declared, so the example above expects a local Ollama. The runnable walkthrough `project/examples/shelf_demo.py` uses the deterministic stand-in embedder from `biblios.testing` instead and needs no service:
+Directory file operations return a `Mutation`. Use `stat` or `resolve` to read the current tree. Keep a unique ID and the exact arguments for each write. An exact retry returns the recorded outcome or a redacted receipt after cleanup. The directory file helpers treat changed arguments under the same ID as a different operation. Row writes and bound requests reject changed reuse. See [Live tables](shelves_and_stacks.md#live-tables) and [Consumer Adoption](consumer_adoption.md#keep-the-original-request).
+
+`reconcile` processes discovered changes and reports progress through the callback. `index_status` reports lag. `search` answers from the index as it stands, says when the shelf is still indexing, and returns hits that name the entry, its current path and its heading; `read` and `download` follow a hit back to its page and its exact bytes. Without an injected embedder, Palace resolves the one the shelf declared, so the example above expects a local Ollama. The runnable walkthrough `project/examples/shelf_demo.py` uses the deterministic stand-in embedder from `biblios.testing` instead and needs no service:
 
 ```sh
 ./bin/python project/examples/shelf_demo.py /tmp/biblios-demo ~/Documents/notes.txt ~/Documents/report.md

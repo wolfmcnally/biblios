@@ -39,12 +39,25 @@ from biblios import Column
 
 messages = shelf.create_table(
     "messages",
-    columns=(Column("body"), Column("priority", "integer")),
+    columns=(
+        Column("body"),
+        Column("rank", "integer"),
+    ),
     searchable=("body",),
 )
-added = messages.insert({"body": "Ferry at six", "priority": 1})
-edited = messages.update(added.row_id, {"body": "Ferry at seven"}, if_version=1)
-current = messages.get(added.row_id, if_version=edited.version)
+added = messages.insert({
+    "body": "Ferry at six",
+    "rank": 1,
+})
+edited = messages.update(
+    added.row_id,
+    {"body": "Ferry at seven"},
+    if_version=added.version,
+)
+current = messages.get(
+    added.row_id,
+    if_version=edited.version,
+)
 ```
 
 Read rows immediately. Only the selected text reaches the row index. Pass `include_rows=True` to a shelf or stack search in Python for mixed hits. Check the returned row version when reading a hit. The index can lag while earlier versions are already hidden. A wait for a specific receipt does no work on its own. See [Consumer Adoption](consumer_adoption.md#keep-row-search-current) for service and retry choices.
@@ -73,9 +86,25 @@ A stack is a set of shelves searched together, declared with `open_stack` over s
 
 A shelf's index is either a sealed static artifact opened read-only, or a live object that accepts updates. The same shelf can move between the two. A sealed shelf is a directory and travels as one.
 
-`seal` makes a shelf static. It drains pending cleanup and requires a current index. Run `reconcile` first. It also refuses a shelf whose store has never been built, whose embedder stamp disagrees with the declared selector, or that holds an isolated mirror (`mirror-states-unsettled`): repair or update that mirror first. A seal takes a Castle snapshot of the namespace, puts the Palace store on SQLite's rollback journal so no `-wal` or `-shm` file exists or will be created by a reader, marks the manifest sealed with the next generation, and publishes `seal.json`: the snapshot record, the sealed revision and the SHA-256 digests of the manifest, `chunks.sqlite`, the embedder selector and the index watermark. A managed shelf also covers its cleanup ledger. Older seals keep their original digest set. The whole transition is one critical section under the shelf's handle lock and its step lock, so no curation call can slip into it, a seal attempted while a reconcile step is running is refused, and a step admitted just before the seal reads the sealed mode under that lock and refuses before it writes anything. Once the manifest is published the open shelf is sealed too, even if publishing the record then fails.
+### Seal a shelf
 
-A sealed shelf opens read-only through Castle's read-only namespace handle, and Biblios refuses every curation call, every retry and `reconcile` before Castle does; `open_shelf` reads the mode again once it holds Castle's lock, so an opener racing a seal or an unseal never returns a handle of the wrong kind. A corrupted index or a malformed record is reported in the verification report, never raised through it. `search`, `read`, `download`, `index_status`, `verify` and stacks work unchanged. Copy the directory anywhere: the copy opens the same way, `verify_seal` proves its recorded digests, its snapshot and its sealed revision, and it answers searches from `chunks.sqlite` with paths resolved from the namespace and bytes served from Castle. `unseal` returns a shelf to dynamic and restores the write-ahead log; a copy moved to another location still serves reads. Extending or compacting its existing index can refuse with `index-root-moved` because Palace keys files by the original absolute mirror root. Perform updates with the original layout or build a separate index for the new location. A seal that fails before the manifest is published leaves a dynamic shelf; one that fails after it leaves a sealed manifest without a record, which `open_shelf` refuses and `unseal` repairs.
+Run `reconcile` first and stop the row worker. Calling `seal` drains pending cleanup and requires a current index. It refuses an unbuilt store, a different embedding identity, an active reconciliation or an isolated mirror. For `mirror-states-unsettled`, repair or update the affected mirror before sealing.
+
+Sealing takes a Castle namespace snapshot and checkpoints the Palace index. The sealed index needs no SQLite write-ahead log or shared-memory side files. The shelf refuses changes and reconciliation while sealed. Readers can open it at the same time.
+
+The seal records the snapshot, revision and SHA-256 digests of the manifest, index, Biblios progress database, embedding settings and watermark. Managed shelves also cover the cleanup ledger. A shelf with live tables includes the namespace database because row edits can leave the namespace revision unchanged. Earlier seals keep their original digest sets.
+
+### Move a sealed copy
+
+Copy the whole closed directory. Use the same Python minor version on both machines. Castle checks the Unicode version used to compare names. CPython 3.12 and 3.13 use different versions and refuse each other’s namespaces. If you see `namespace-format-unsupported` after a move, try the original runtime first.
+
+Call `verify_seal` on the copy and inspect the result before use. Verification checks the recorded digests, snapshot and revision. Protect the record against substitution. While sealed, a copy at a new path supports direct reads, file downloads, search and stacks.
+
+### Return to editing
+
+Use `unseal` at the original location to resume writes. Unsealing a relocated copy permits direct reads but can withhold search results. Changes to the index can fail with `index-root-moved` because Palace records the original absolute mirror path. Use the original layout for edits or prepare a separate index in the new location.
+
+If sealing stops before publishing the manifest, the shelf remains writable. An interruption after publishing it can leave a sealed manifest without a seal record. In that case `open_shelf` refuses the shelf. Keep the entire directory together and use `unseal` to recover.
 
 ```admonish info title="No security of its own"
 A shelf has no encryption, authentication, authorization, tenancy or audit. Anything that must be protected is protected by the application around the shelf.

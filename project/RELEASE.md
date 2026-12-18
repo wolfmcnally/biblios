@@ -1,20 +1,24 @@
-# Biblios release and upgrade guide
+# Biblios 1.0.0 release and upgrade guide
 
-The checkout introduces the 1.0 retention change. Python 3.12 and 3.13 are supported on macOS and Linux. Windows and other Python versions are unqualified. Keep original documents and inspect the changes on a disposable copy before updating.
+Biblios 1.0.0 introduces live tables and changes removal and replacement on all supported shelves. Python 3.12 and 3.13 are supported on macOS and Linux. Windows and other Python versions are unqualified. Keep original documents and inspect the changes on a disposable copy before updating.
 
 ## Install and use
 
-See README.md for a source-checkout installation, command help and a hermetic example. Git and uv are prerequisites because the four substrate libraries are pinned to public Git sources. The lockfile records the exact resolved commits. A generic package with the same name on an index is not a substitute. The wheel records the same Git requirements, so installers need Git and access to GitHub as well as the Python package index.
+See README.md for a source-checkout installation, command help and a hermetic example. Git and uv are prerequisites because the four substrate libraries are pinned to their published v1.0.0 tags. The lockfile records the exact resolved commits. A generic package with the same name on an index is not a substitute. The wheel records the same Git requirements, so installers need Git and access to GitHub as well as the Python package index.
 
-The CLI has 25 operations. It adds `cleanup-status` and `drain-cleanup` to curation, grants, reconciliation, search, reads, verification and sealing. The library also supports explicit historical excision. MCP is not included. See [ADOPTION.md](ADOPTION.md).
+The CLI has 25 operations. It adds `cleanup-status` and `drain-cleanup` to curation, grants, reconciliation, search, reads, verification and sealing. The library also supports live tables, mixed search and explicit historical excision. MCP is not included. See [ADOPTION.md](ADOPTION.md).
 
 ## Update and uninstall
+
+Keep the same Python minor version for a shelf on every machine. Castle records the Unicode version used to compare names. CPython 3.12 uses Unicode 15.0 and 3.13 uses 15.1. Switching between them can produce `namespace-format-unsupported` even with the same Biblios version. Reopen with the original runtime. A Unicode mismatch does not require a legacy migration.
+
+Distribute a sealed copy for reading. After a move, keep it sealed to search its existing index. Unsealing at a different path can leave rows unavailable to search and cause writes to refuse with `index-root-moved`. Direct row reads remain available. Edit at the original location or prepare a new index in the new layout.
 
 **Moving from 0.7.3 or an earlier supported shelf changes deletion and replacement irreversibly.** Back up the entire closed shelf, including edits and history you may want. Upgrade all clients together. Opening an older shelf alone never initiates a sweep of previous logical deletions. The first managed replacement, removal or table creation can advance the manifest to `biblios.shelf/2`. Earlier clients refuse it. Roll back using the separate original backup, with later changes handled separately. Never downgrade a manifest by hand.
 
 A successful removal erases the selected file or live subtree, its history, including edited and retained mirrors, and its search data. Only independent owners keep shared bytes. An edit stops serving its previous version immediately and queues cleanup. The old data can remain on disk until cleanup finishes. When you run `update` interactively, the terminal reports pending edits. A short command can exit before a batch starts. Use `drain-cleanup` for immediate disposal. Cleanup can rewrite the retained store and index. Reserve free space and exclusive local access. The guarantee excludes prior provider requests, external copies and physical media.
 
-**A table owns its links.** A row deletion removes every attachment that has lost its last link. Deleting a table or its parent can remove linked files outside the selected directory. Keep independent entries for any files that must survive. Row edits keep compact receipts and the current values. An independent table copy retains its own values. Withdrawing a column hides it from new model inputs and search immediately. Its source values stay readable. Inspect and drain cleanup separately.
+**A table owns its links.** A row deletion removes every attachment that has lost its last link. Deleting a table or its parent can remove linked files outside the selected directory. Keep independent entries for any files that must survive. Row edits keep compact receipts and the current values. To recognize retries and prevent identifier reuse, the store retains operation IDs and request digests, file and table ID reservations, and a hashed key for each erased row in a surviving table. These records cannot retrieve the erased body. An independent table copy retains its own values. Withdrawing a column hides it from new model inputs and search immediately. Its source values stay readable. Inspect and drain cleanup separately.
 
 Stop the row worker, finish pending work and verify before sealing. Table shelves use `biblios.seal/3` to include the namespace database in the file digests. Earlier seals remain readable. Verify the sealed copy at the destination. These digests detect accidental changes. Protect the seal record itself and the directory against substitution.
 

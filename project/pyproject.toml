@@ -1,6 +1,6 @@
 [project]
 name = "biblios"
-version = "0.7.3"
+version = "1.0.0"
 description = "Standalone, portable knowledge bases (shelves) that can be searched alone or federated in a stack, built from Drawbridge, Castle and Palace."
 requires-python = ">=3.12,<3.14"
 license = "MIT"
@@ -8,9 +8,9 @@ license-files = ["LICENSE", "NOTICE"]
 readme = "README.md"
 authors = [{ name = "Wolf McNally" }]
 dependencies = [
-    "palace @ git+https://github.com/wolfmcnally/palace.git@d6c95b3357a6f291a053be70623ca8bbcc142214",
+    "palace @ git+https://github.com/wolfmcnally/palace.git@v1.0.0",
     "castle @ git+https://github.com/wolfmcnally/castle.git@v1.0.0#subdirectory=project",
-    "drawbridge @ git+https://github.com/wolfmcnally/drawbridge.git@2f059599568d5c2a628e2e2a0d79c27149510c07",
+    "drawbridge @ git+https://github.com/wolfmcnally/drawbridge.git@v1.0.0",
     "conric @ git+https://github.com/wolfmcnally/conric.git@v1.0.0",
     "pyyaml>=6.0",
 ]
@@ -46,9 +46,9 @@ dev = [
 ]
 
 [tool.uv.sources]
-palace = { git = "https://github.com/wolfmcnally/palace.git", rev = "d6c95b3357a6f291a053be70623ca8bbcc142214" }
+palace = { git = "https://github.com/wolfmcnally/palace.git", tag = "v1.0.0" }
 castle = { git = "https://github.com/wolfmcnally/castle.git", tag = "v1.0.0", subdirectory = "project" }
-drawbridge = { git = "https://github.com/wolfmcnally/drawbridge.git", rev = "2f059599568d5c2a628e2e2a0d79c27149510c07" }
+drawbridge = { git = "https://github.com/wolfmcnally/drawbridge.git", tag = "v1.0.0" }
 conric = { git = "https://github.com/wolfmcnally/conric.git", rev = "v1.0.0" }
 
 [tool.uv]
