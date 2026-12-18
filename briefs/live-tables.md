@@ -1,6 +1,6 @@
 ---
 title: Live tables in Biblios
-date: '2026-12-17'
+date: '2026-12-18'
 status: draft
 scope: Row storage, concurrent edits and search for live tables in a shelf.
 ---
@@ -9,7 +9,15 @@ scope: Row storage, concurrent edits and search for live tables in a shelf.
 
 A live table would let an application put a chat history on a shelf, read the latest messages immediately and find individual messages in the same search as documents. I recommend one named table in the shelf tree, stable row IDs and independent indexing of each row's selected text. Correcting one message should leave every other message searchable.
 
-This is a proposal. Biblios 0.7.3 has file and directory entries. It has no live table API or background service that guarantees a catch-up time.
+Biblios 0.7.3 has file and directory entries. It has no live table API or background service that guarantees a catch-up time. The three rulings below govern future live tables. The rest of the design remains a proposal.
+
+## Operator rulings
+
+On 2026-12-18 the operator chose the following behavior for live tables. Existing files keep their current retention and replay behavior.
+
+1. **Keep the latest values and compact receipts.** An edit replaces the previous row values. Release superseded values once copies, snapshots, active reads and crash recovery no longer need them. Keep enough information to recognize retries, return receipts and detect conflicts without archiving every edit's contents. A caller cannot rely on retrieving an arbitrary past version.
+2. **Excision can target one row.** Ordinary deletion hides a message and retains its last values. Explicit excision permanently removes every retained version of the selected row while preserving unrelated rows. Preview affected copies and snapshots that Biblios manages and refuse an incomplete purge. As with [shelf excision](BRIEF.md#operations), independent backups and data already sent to providers remain outside its reach.
+3. **Withdrawing a column from search takes effect immediately.** As soon as the selection change commits, exclude the withdrawn field from search results and all new embedding and reranking requests, including retries. Acknowledge the change without waiting for cleanup. Remove obsolete index data in the background and report progress until cleanup finishes. Old index data can remain on disk in the meantime. The source column stays intact.
 
 ## What the file experiments established
 
@@ -29,6 +37,10 @@ Yes. I put a serialized SQLite database with 1,000 short messages in a single or
 
 The first image was 196,608 bytes. Ten edits to one row submitted 1,966,080 bytes across ten distinct replacement images, excluding retries. That measures the bytes presented to Biblios, not physical disk use. A complete SQLite snapshot is a practical interchange format and a useful small-table baseline. With this approach the cost per edit grows with the database, and the existing file interface still gives no independent row search or row conflict detection.
 
+### What a file retains after edits
+
+On 2026-12-18 I replaced a 1 KiB file on a disposable shelf 20 times with distinct 1 KiB values. After reopening, retrying the first edit returned its original receipt and left the latest contents in place. The [retained-content interface](../project/ADOPTION.md#retain-inspect-and-excise) still returned all 21 distinct values, totaling 21 KiB of payload for 1 KiB of current data. This measures readable file contents, excluding storage overhead. A file per row would inherit that retention cost.
+
 ### A missing-entry failure
 
 I reproduced this on both 0.7.0 and 0.7.3. Start from an indexed shelf, add A, pause its embedder and add B from another thread. B downloaded correctly. After A finished, the index reported the latest revision and a clean status. Reopening and running two ordinary passes still missed B. Naming B explicitly recovered it. Adding B just after A finished worked. A second reproduction needed no concurrency at all. Add both, then reconcile only A.
@@ -45,11 +57,13 @@ I repeated the race and SQLite snapshot experiments with the 0.7.3 tag, Palace 0
 
 A table has a stable shelf entry ID, a schema revision and a sequence of committed changes. Give columns stable IDs, names, scalar types and nullability. Choose searchable text columns explicitly, in a deterministic order. A row gets an immutable, never-reused ID, a version for conditional writes and an insertion sequence for stable paging. Identical messages remain distinct. Order by insertion sequence and row ID, with the author's timestamp as ordinary data.
 
-Keep durable row versions and deletions in the shelf's history under Castle's authority. One committed mutation must bind the row change, the operation ID and request digest, and enough information to rediscover the change after a crash. An immutable change record with a reference to the row bytes could do that. A write to one database followed by a best-effort enqueue in another can lose the only notice of a committed row.
+Keep the current row values, version numbers and deletion records under Castle's authority. One committed mutation must bind the row change, the operation ID, the request digest, the receipt and enough information to rediscover the change after a crash. A write to one database followed by a best-effort enqueue in another can lose the only notice of a committed row.
+
+Recovery must be able to rebuild the table from the retained state without replaying a permanent stream of old row values. A version number can tell a caller that a message changed even after the earlier text is gone. Receipts still grow with the number of writes. Account for them separately from row contents and avoid retaining a full request body in a retry record. Ordinary reclamation may leave traces in free pages and write-ahead logs. Explicit excision must cover those traces in stores Biblios manages.
 
 SQLite is a good local representation for typed reads, predicates and paging. Use a rebuildable projection keyed by table and row ID, with the last applied source revision. A direct read must see at least the caller's acknowledged write. Catch up the projection, read from the source or report unavailability if that cannot be done. Search may lag independently. Route writes through Biblios. Editing a database in place behind an immutable content address would invalidate history, replay and seals. Importing an outside SQLite file is a separate snapshot operation.
 
-The two storage questions worth prototyping first are whether Castle can expose a bounded row mutation and change feed without one namespace file per row, and whether Palace can replace or retire one stable logical source without generating a filename chunk. Prefer existing public primitives wherever those experiments meet the contract. A native row capability would need those guarantees before it could replace the file prototype.
+The two storage questions worth prototyping first are whether Castle can commit and report individual row changes while reclaiming superseded values without one namespace file per row, and whether Palace can replace or retire one stable logical source without generating a filename chunk. Keep the work for one ordinary edit proportional to the affected data. Prefer existing public primitives wherever those experiments meet the contract. A native row capability would need those guarantees before it could replace the file prototype.
 
 ## Proposed Python API
 
@@ -80,7 +94,8 @@ removed = messages.delete(edited.row_id, if_version=edited.version, operation_id
 
 - **Create and find.** `create_table` returns a handle bound to the table ID and schema revision. `ls` and `stat` identify the table as one entry. Its path can change. A handle never silently follows a different object that later occupies that path.
 - **Read and write.** A row write returns a receipt with shelf ID, table ID, row ID, new version, change sequence and operation ID. `get` returns current fields and version. `select` returns typed rows, a snapshot revision and a continuation token tied to that snapshot and predicate. Refuse an expired token so the caller can restart. Keep arbitrary SQL outside the public contract.
-- **Retry and conflict.** Repeating a committed request with the same operation ID and payload returns the original receipt, even if another edit followed it. Reuse with different inputs is an operation conflict. For a fresh request, compare the schema and row versions inside the mutation. A stale edit or delete returns a typed conflict so the caller can reread and decide. Two writers appending or editing different rows need no shared expected shelf revision. Keep the existing `BoundShelf.curate` precondition for existing actions. Give bound clients the same typed row requests and receipts through a separate method.
+- **Retry and conflict.** Repeating a committed request with the same operation ID and payload returns the original receipt, even if another edit followed it. Reuse with different inputs is an operation conflict. After excision, follow the [existing redaction approach](../project/ADOPTION.md#retain-inspect-and-excise). Keep the operation ID and request digest to detect conflicts, but return a redacted result on an exact retry without recreating the row.
+- **Concurrent writes.** For a fresh request, compare the schema and row versions inside the mutation. A stale edit or delete returns a typed conflict so the caller can reread and decide. Two writers appending or editing different rows need no shared expected shelf revision. Keep the existing `BoundShelf.curate` precondition for existing actions. Give bound clients the same typed row requests and receipts through a separate method.
 - **Table lifecycle.** Reuse `rename`, `move`, `copy` and `remove`. A copy takes one committed snapshot under a new table ID. Make schema changes conditional on the schema revision. Start with fixed columns and a versioned search selection. Defer arbitrary type conversions until their data-preservation semantics are specified.
 - **Compatibility.** Keep existing file calls, result shapes and CLI output working. Add a typed row reference to the opt-in mixed search result. A shelf that first uses this feature should declare the capability so a reader that cannot understand it refuses safely. Prove that refusal with a released reader before choosing an on-disk representation. Existing shelves need no changes to retain file-only behavior.
 
@@ -96,7 +111,7 @@ Extend `shelf.search` and `stack.search` with an opt-in row mode. Mix row and fi
 
 ## How soon search catches up
 
-For chat-like traffic, aim for **5–30 seconds** from commit to search visibility under a healthy, running worker and available providers. This is a proposed target. Wake on a commit, briefly coalesce repeated edits by row and cap the delay from the first pending change so a busy chat cannot starve other work. Keep bounded batches fair across tables. Coalesce only indexing work. Preserve the committed history.
+For chat-like traffic, aim for **5–30 seconds** from commit to search visibility under a healthy, running worker and available providers. This is a proposed target. Wake on a commit, briefly coalesce repeated edits by row and cap the delay from the first pending change so a busy chat cannot starve other work. Keep bounded batches fair across tables. Coalescing indexing work must preserve each write's receipt and the latest pending change.
 
 Let `shelf.reconcile(settings)` drain pending work explicitly when there is no resident worker. Reopening should rediscover unfinished work. Extend `index_status` with per-table pending count, oldest pending age, indexed-through sequence and last failure. Report paused service, throttling and uncertain provider outcomes. Honor backoff and require an explicit decision before retrying an uncertain external call.
 
@@ -104,7 +119,13 @@ Let `shelf.reconcile(settings)` drain pending work explicitly when there is no r
 
 ## Portability and proof
 
-Sealing should freeze an exact source revision, settle the projection and search work through it, verify the result, and checkpoint or rebuild SQLite into a self-contained read-only snapshot. Reject mutations on a sealed shelf. Logical deletion hides the row but preserves history. Excision must cover row versions, operation records, indexes, SQLite side files, retained data and caches. Offer table storage only when the supported lifecycle can account for those copies.
+Sealing should freeze an exact source revision, settle the projection and search work through it, verify the result, and checkpoint or rebuild SQLite into a self-contained read-only snapshot. Reject mutations on a sealed shelf. Excision must cover row versions, operation records, indexes, SQLite side files, retained data and caches. Offer table storage only when the supported lifecycle can account for those copies.
+
+Test the [operator rulings](#operator-rulings) with three cases.
+
+- **Edit retention.** Repeatedly edit one row with distinct values. Hold a snapshot across an edit and verify that it still reads its original value. After releasing it and completing recovery, measure retained row contents and receipts separately as the edit count increases. Check that unneeded values are reclaimed. Rebuild the read projection, replay an early edit and verify that its receipt returns without replacing the latest values.
+- **Excision.** Copy a table, take a snapshot, then edit and logically delete a message. Verify that deletion retains the last values. Check that the excision preview identifies the copy and snapshot and that an incomplete selection is refused. After excision, verify that neither version's text remains in the managed stores. Retry the insert and check for a redacted result, no recreated row and a conflict on changed input. Confirm that unrelated messages remain readable and searchable.
+- **Column withdrawal.** Index a unique phrase in one field. Pause cleanup and withdraw the field. Verify that the change succeeds with cleanup still pending. Check that the phrase is absent from shelf and stack results and from every new provider request, including a queued retry. Release a late embedding result and verify it cannot republish the old text. Reopen and finish cleanup. Check that the obsolete index entries are gone, progress shows completion and the source value is still readable.
 
 The most useful next experiment is a small end-to-end table with two clients, a deliberately delayed embedder and a reference set of live rows. Race same-row edits, unrelated appends, deletion during embedding and a schema change that removes a searchable field. Crash between commit and indexing, replay an insert, reopen, then compare every eligible row and version with the reference set. Capture actual provider inputs for a sentinel in an excluded column. Check that deleting the first row leaves the other vectors untouched. Compare live, sealed and reopened results in a mixed stack. Measure commit-to-visibility percentiles, oldest outstanding work and provider inputs under steady writes, bursts and recovery before promising a latency bound.
 
@@ -112,4 +133,4 @@ The most useful next experiment is a small end-to-end table with two clients, a 
 
 - [Shelf and stack design](BRIEF.md), [metadata authority](metadata-authority.md), [Castle change discovery and replay](castle-incremental-admission-requirement.md) and [provider throttling](provider-throttling.md).
 - [Released consumer contract](../project/ADOPTION.md), [shelf operations](../project/biblios/shelf.py), [search evidence](../project/biblios/search.py) and [progress reporting](../project/biblios/progress.py).
-- Local experiments and source inspection, as of 2026-12-17. The [locked dependencies](../project/uv.lock) identify the versions examined, including Castle's `namespace.MAX_ENTRIES` and Palace's `index.schema.compute_chunk_id`.
+- Local experiments and source inspection on 2026-12-17 and 2026-12-18. The [locked dependencies](../project/uv.lock) identify the versions examined, including Castle's `namespace.MAX_ENTRIES` and Palace's `index.schema.compute_chunk_id`.
