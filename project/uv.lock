@@ -159,10 +159,10 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "castle", git = "https://github.com/wolfmcnally/castle.git?subdirectory=project&tag=v0.4.0" },
-    { name = "conric", git = "https://github.com/wolfmcnally/conric.git?rev=v0.1.0" },
-    { name = "drawbridge", git = "https://github.com/wolfmcnally/drawbridge.git?tag=v0.4.0" },
-    { name = "palace", git = "https://github.com/wolfmcnally/palace.git?tag=v0.8.2" },
+    { name = "castle", git = "https://github.com/wolfmcnally/castle.git?subdirectory=project&tag=v1.0.0" },
+    { name = "conric", git = "https://github.com/wolfmcnally/conric.git?rev=v1.0.0" },
+    { name = "drawbridge", git = "https://github.com/wolfmcnally/drawbridge.git?rev=2f059599568d5c2a628e2e2a0d79c27149510c07" },
+    { name = "palace", git = "https://github.com/wolfmcnally/palace.git?rev=43cc2a02735e2f1221b5689e50cf75bd5c0a4a13" },
     { name = "pyyaml", specifier = ">=6.0" },
 ]
 
@@ -205,8 +205,8 @@ wheels = [
 
 [[package]]
 name = "castle"
-version = "0.4.0"
-source = { git = "https://github.com/wolfmcnally/castle.git?subdirectory=project&tag=v0.4.0#6e1b40bbf48994c8e5d2791ee26f0d8f9220a879" }
+version = "1.0.0"
+source = { git = "https://github.com/wolfmcnally/castle.git?subdirectory=project&tag=v1.0.0#ede6db748cb8506441a2d77908a563dbea1d4bc3" }
 
 [[package]]
 name = "certifi"
@@ -274,8 +274,8 @@ wheels = [
 
 [[package]]
 name = "conric"
-version = "0.1.0"
-source = { git = "https://github.com/wolfmcnally/conric.git?rev=v0.1.0#ed9286297e92b8c049f70eb15a3b5556ed107ff0" }
+version = "1.0.0"
+source = { git = "https://github.com/wolfmcnally/conric.git?rev=v1.0.0#e1b66f2766863d97e3acb205cd11584c50f92acc" }
 dependencies = [
     { name = "pyyaml" },
 ]
@@ -365,8 +365,8 @@ wheels = [
 
 [[package]]
 name = "drawbridge"
-version = "0.4.0"
-source = { git = "https://github.com/wolfmcnally/drawbridge.git?tag=v0.4.0#28999d997d46043b699d14f9ceb2f9cf1f2cbc91" }
+version = "1.0.0"
+source = { git = "https://github.com/wolfmcnally/drawbridge.git?rev=2f059599568d5c2a628e2e2a0d79c27149510c07#2f059599568d5c2a628e2e2a0d79c27149510c07" }
 dependencies = [
     { name = "conric" },
     { name = "lxml" },
@@ -939,8 +939,8 @@ wheels = [
 
 [[package]]
 name = "palace"
-version = "0.8.2"
-source = { git = "https://github.com/wolfmcnally/palace.git?tag=v0.8.2#caf55a93e7331034acb8ff95e8f4f8fbdc8ea6e2" }
+version = "1.0.0"
+source = { git = "https://github.com/wolfmcnally/palace.git?rev=43cc2a02735e2f1221b5689e50cf75bd5c0a4a13#43cc2a02735e2f1221b5689e50cf75bd5c0a4a13" }
 dependencies = [
     { name = "boto3" },
     { name = "conric" },

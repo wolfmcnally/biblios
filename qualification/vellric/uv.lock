@@ -11,12 +11,12 @@ dependencies = [
 ]
 
 [package.metadata]
-requires-dist = [{ name = "vellric", git = "https://github.com/wolfmcnally/vellric.git?subdirectory=project&rev=eb36f64d96417400f5ba508801ef32f70bd61908" }]
+requires-dist = [{ name = "vellric", git = "https://github.com/wolfmcnally/vellric.git?subdirectory=project&tag=v1.0.0" }]
 
 [[package]]
 name = "conric"
-version = "0.1.0"
-source = { git = "https://github.com/wolfmcnally/conric.git?rev=ed9286297e92b8c049f70eb15a3b5556ed107ff0#ed9286297e92b8c049f70eb15a3b5556ed107ff0" }
+version = "1.0.0"
+source = { git = "https://github.com/wolfmcnally/conric.git?rev=e1b66f2766863d97e3acb205cd11584c50f92acc#e1b66f2766863d97e3acb205cd11584c50f92acc" }
 dependencies = [
     { name = "pyyaml" },
 ]
@@ -158,8 +158,8 @@ wheels = [
 
 [[package]]
 name = "vellric"
-version = "0.2.5"
-source = { git = "https://github.com/wolfmcnally/vellric.git?subdirectory=project&rev=eb36f64d96417400f5ba508801ef32f70bd61908#eb36f64d96417400f5ba508801ef32f70bd61908" }
+version = "1.0.0"
+source = { git = "https://github.com/wolfmcnally/vellric.git?subdirectory=project&tag=v1.0.0#d0f4655c42bcef575170d5e0bb4717335047a574" }
 dependencies = [
     { name = "conric" },
     { name = "pillow" },

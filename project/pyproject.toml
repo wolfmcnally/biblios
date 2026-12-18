@@ -8,10 +8,10 @@ license-files = ["LICENSE", "NOTICE"]
 readme = "README.md"
 authors = [{ name = "Wolf McNally" }]
 dependencies = [
-    "palace @ git+https://github.com/wolfmcnally/palace.git@v0.8.2",
-    "castle @ git+https://github.com/wolfmcnally/castle.git@v0.4.0#subdirectory=project",
-    "drawbridge @ git+https://github.com/wolfmcnally/drawbridge.git@v0.4.0",
-    "conric @ git+https://github.com/wolfmcnally/conric.git@v0.1.0",
+    "palace @ git+https://github.com/wolfmcnally/palace.git@43cc2a02735e2f1221b5689e50cf75bd5c0a4a13",
+    "castle @ git+https://github.com/wolfmcnally/castle.git@v1.0.0#subdirectory=project",
+    "drawbridge @ git+https://github.com/wolfmcnally/drawbridge.git@2f059599568d5c2a628e2e2a0d79c27149510c07",
+    "conric @ git+https://github.com/wolfmcnally/conric.git@v1.0.0",
     "pyyaml>=6.0",
 ]
 
@@ -46,10 +46,10 @@ dev = [
 ]
 
 [tool.uv.sources]
-palace = { git = "https://github.com/wolfmcnally/palace.git", tag = "v0.8.2" }
-castle = { git = "https://github.com/wolfmcnally/castle.git", tag = "v0.4.0", subdirectory = "project" }
-drawbridge = { git = "https://github.com/wolfmcnally/drawbridge.git", tag = "v0.4.0" }
-conric = { git = "https://github.com/wolfmcnally/conric.git", rev = "v0.1.0" }
+palace = { git = "https://github.com/wolfmcnally/palace.git", rev = "43cc2a02735e2f1221b5689e50cf75bd5c0a4a13" }
+castle = { git = "https://github.com/wolfmcnally/castle.git", tag = "v1.0.0", subdirectory = "project" }
+drawbridge = { git = "https://github.com/wolfmcnally/drawbridge.git", rev = "2f059599568d5c2a628e2e2a0d79c27149510c07" }
+conric = { git = "https://github.com/wolfmcnally/conric.git", rev = "v1.0.0" }
 
 [tool.uv]
 required-version = ">=0.9.26"
