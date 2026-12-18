@@ -63,10 +63,10 @@ class Worker:
 
     def progress(self, row: EntryProgress) -> None:
         with self.lock:
-            if row.stage in ("searchable", "unconverted"):
-                self.live.pop(row.entry_id, None)
-            else:
+            if row.stage in ("converting", "indexing"):
                 self.live[row.entry_id] = row
+            else:
+                self.live.pop(row.entry_id, None)
 
     def run(self) -> None:
         while not self.stop.is_set():
@@ -79,6 +79,8 @@ class Worker:
                     should_yield=lambda: self.changed.is_set() or self.stop.is_set(),
                 )
             except Exception as error:  # noqa: BLE001 - shown in the table, retried
+                with self.lock:
+                    self.live.clear()
                 self.error = str(error)
                 self.changed.wait(5)
                 continue
@@ -99,19 +101,14 @@ def table(workers: dict[str, Worker], watch: str | None) -> str:
         status = worker.shelf.index_status()
         state = "catching up" if status.lagging else "current"
         lines.append(
-            f"[{name}] {state}: {status.searchable}/{status.files} searchable, "
-            f"{status.pending} pending, {status.unconverted} unconverted, "
+            f"[{name}] {state}: {status.searchable} searchable, "
+            f"{status.unconverted} unconverted, {status.isolated} isolated, "
             f"revision {status.revision}, index at {status.searchable_revision}"
             + (f"  ERROR {worker.error}" if worker.error else "")
         )
-        live = worker.rows()
-        for row in status.entries:
-            active = live.get(row.entry_id)
-            if active is not None and active.total:
-                eta = f", about {active.eta_seconds} s left" if active.eta_seconds else ""
-                lines.append(f"    {row.path}: {active.stage} {active.done}/{active.total}{eta}")
-            else:
-                lines.append(f"    {row.path}: {(active or row).stage}")
+        for row in worker.rows().values():
+            chunks = f" {row.done}/{row.total}" if row.total else ""
+            lines.append(f"    {row.path}: {row.stage}{chunks}")
     return "\n".join(lines)
 
 

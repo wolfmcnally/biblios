@@ -1,4 +1,13 @@
 {
+  "pytest:project/tests/test_concurrency.py::test_outcomes_keep_entry_order_when_a_later_entry_settles_first": {
+    "defect": "Count a refused caller intent as covered by full discovery.",
+    "expect": "a refused entry was counted as covered",
+    "plant": {
+      "path": "project/biblios/core.py",
+      "replace": "if self.request.entry_ids is not None or refused:",
+      "with": "if self.request.entry_ids is not None:"
+    }
+  },
   "pytest:project/tests/test_config.py::test_bedrock_model_choice_survives_composition_and_palace_refusals": {
     "defect": "Hand Palace only the first settings file of the composition",
     "expect": "assert 'us.cohere.embed-v4:0' == 'cohere.embed-v4:0'",
@@ -6,6 +15,42 @@
       "path": "project/biblios/config.py",
       "replace": "    palace = load_palace_settings(paths, root=root)\n",
       "with": "    palace = load_palace_settings(paths[:1], root=root)\n"
+    }
+  },
+  "pytest:project/tests/test_progress.py::test_a_named_pass_keeps_unrelated_yielded_work_visible": {
+    "defect": "Persist only work requeued by this call in the lag count.",
+    "expect": "a partial pass hid queued work",
+    "plant": {
+      "path": "project/biblios/core.py",
+      "replace": "self.derived.set_counter(\"unsettled\", pending)",
+      "with": "self.derived.set_counter(\"unsettled\", len(set(unsettled + unreached)))"
+    }
+  },
+  "pytest:project/tests/test_progress.py::test_a_sibling_replaced_after_discovery_is_checked_before_publication": {
+    "defect": "Use the latest probe of any entry as the freshness check for every entry.",
+    "expect": "published obsolete sibling",
+    "plant": {
+      "path": "project/biblios/core.py",
+      "replace": "if revision == self._checked_at[entry_id]:",
+      "with": "if revision == self.revision:"
+    }
+  },
+  "pytest:project/tests/test_progress.py::test_indexing_one_entry_cannot_skip_a_sibling[before]": {
+    "defect": "Advance a named pass to its admission revision despite unselected changes.",
+    "expect": "a sibling was reported current without indexing",
+    "plant": {
+      "path": "project/biblios/core.py",
+      "replace": "if self.request.entry_ids is not None or refused:",
+      "with": "if refused:"
+    }
+  },
+  "pytest:project/tests/test_progress.py::test_indexing_one_entry_cannot_skip_a_sibling[during]": {
+    "defect": "Treat a new revision observed during a full pass as already discovered.",
+    "expect": "a sibling was reported current without indexing",
+    "plant": {
+      "path": "project/biblios/core.py",
+      "replace": "covered = self._covered_revision(revision)",
+      "with": "covered = self._covered_revision(self.revision)"
     }
   },
   "pytest:project/tests/test_stack.py::test_direct_and_us_bedrock_shelves_keep_distinct_identities": {
@@ -567,12 +612,12 @@
     }
   },
   "pytest:tests/test_multioperator.py::test_transfer_equivalence_for_existing_product": {
-    "defect": "Require an adopted donor even for capability learning",
+    "defect": "Change the same-checkout refusal for learn alone while retaining the expected words and exit code.",
     "expect": "TRANSFER EQUIVALENCE OR REFUSAL CONTRACT LOST",
     "plant": {
       "path": "lib/agentic_starter/multioperator.py",
-      "replace": "        intent == \"capability\" or donor_state == \"declared-adopted\",\n",
-      "with": "        donor_state == \"declared-adopted\",\n"
+      "replace": "        \"donor and recipient are the same checkout or overlap\",\n",
+      "with": "        \"donor and recipient are the same checkout or overlap\" + (\" (learn)\" if entry == \"learn\" else \"\"),\n"
     }
   },
   "pytest:tests/test_multioperator.py::test_transition_and_maintenance_refuse_false_state": {

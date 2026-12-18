@@ -275,7 +275,8 @@ def test_yielding_starts_no_new_entry_and_finishes_every_started_one(shelf):
 def test_outcomes_keep_entry_order_when_a_later_entry_settles_first(shelf):
     """Failure mode: a later entry settled at admission (here a stale caller intent)
     while an earlier one still waits on its provider is reported ahead of it, so the
-    outcome order, and the recorded result, depend on provider timing."""
+    outcome order and the recorded result depend on provider timing, or its
+    unprocessed source change is lost to subsequent discovery."""
     from biblios.core import ExpectedEntry
 
     shelf, settings, ids = shelf
@@ -286,6 +287,11 @@ def test_outcomes_keep_entry_order_when_a_later_entry_settles_first(shelf):
     assert result.outcome(ids[1]).code == "intent-mismatch"
     assert order == sorted(order, key=lambda e: (shelf._live()[e].size or 0, e))
     assert caller.foreign == [] and _provider_threads() == []
+    assert shelf.index_status().lagging, "a refused entry was counted as covered"
+    caller.head.update(caller.promoted)  # acknowledge the other stages before rediscovery
+    fresh = _run(shelf, settings, _Declared(3), caller, bound=3)
+    assert [stage.entry_id for stage in fresh.accepted] == [ids[1]]
+    assert not shelf.index_status().lagging
 
 
 # ---- provider throttling --------------------------------------------------------------

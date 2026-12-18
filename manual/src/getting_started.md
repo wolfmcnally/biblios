@@ -1,6 +1,6 @@
 # Get Started
 
-This guide sets up Biblios's library and CLI from a checkout. You need Git and [uv](https://docs.astral.sh/uv/); uv installs the pinned Python 3.12 runtime itself. The checkout targets experimental 0.4.0. Python 3.12 and 3.13 are supported; macOS and Linux have been exercised, and Windows is unqualified. No AI coding harness is needed to use the tool. MCP is not included.
+This guide sets up Biblios's library and CLI from a checkout. You need Git and [uv](https://docs.astral.sh/uv/); uv installs the pinned Python 3.12 runtime itself. The checkout targets experimental 0.7.3. Python 3.12 and 3.13 are supported; macOS and Linux have been exercised, and Windows is unqualified. No AI coding harness is needed to use the tool. MCP is not included.
 
 ## Set up the environment
 
@@ -61,7 +61,7 @@ from biblios import init_shelf, load_settings
 settings = load_settings([Path("config/settings.yaml")], Path("config"))
 with init_shelf(Path("my-shelf"), settings, name="notes") as shelf:
     added = shelf.add("notes.txt", Path("notes.txt").read_bytes())
-    print(shelf.index_status().pending)  # 1: stored, not yet indexed
+    print(shelf.index_status().lagging)  # True until the first pass
     shelf.reconcile(settings, progress=print)
     result = shelf.search("fresnel lens")
     print(result.indexing)  # False once the index has caught up
@@ -69,10 +69,11 @@ with init_shelf(Path("my-shelf"), settings, name="notes") as shelf:
         print(hit.path, hit.heading, hit.chunk[:80])
     print(shelf.read(added.entry_id).text)
     shelf.rename("notes.txt", "log.txt")
+    shelf.reconcile(settings)  # update the searchable filename
     print(shelf.verify())
 ```
 
-Every curation call returns a typed `Mutation` naming the entry it acted on; `stat` and `resolve` read the current tree. A retry carrying the same operation id and the same request returns the original outcome; the same id with a different request is a different operation. `reconcile` converts and indexes, one entry at a time and smallest first, every file whose mirror is missing or stale, reporting each entry's progress to the callback and yielding between entries when asked; `index_status` says how far the index is behind; `search` answers from the index as it stands, says when the shelf is still indexing, and returns hits that name the entry, its current path and its heading; `read` and `download` follow a hit back to its page and its exact bytes. Without an injected embedder, Palace resolves the one the shelf declared, so the example above expects a local Ollama. The runnable walkthrough `project/examples/shelf_demo.py` uses the deterministic stand-in embedder from `biblios.testing` instead and needs no service:
+Every curation call returns a typed `Mutation` naming the entry it acted on; `stat` and `resolve` read the current tree. A retry carrying the same operation id and the same request returns the original outcome; the same id with a different request is a different operation. `reconcile` processes discovered changes and reports progress through the callback. `index_status` reports lag. `search` answers from the index as it stands, says when the shelf is still indexing, and returns hits that name the entry, its current path and its heading; `read` and `download` follow a hit back to its page and its exact bytes. Without an injected embedder, Palace resolves the one the shelf declared, so the example above expects a local Ollama. The runnable walkthrough `project/examples/shelf_demo.py` uses the deterministic stand-in embedder from `biblios.testing` instead and needs no service:
 
 ```sh
 ./bin/python project/examples/shelf_demo.py /tmp/biblios-demo ~/Documents/notes.txt ~/Documents/report.md

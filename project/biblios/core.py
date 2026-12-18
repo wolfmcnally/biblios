@@ -21,7 +21,7 @@ import tempfile
 import time
 import uuid
 from collections import deque
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import closing
 from dataclasses import asdict, dataclass, field, replace
@@ -816,14 +816,11 @@ class _Castle:
                 found[entry_id] = view(record, self._shelf._chain(record, ancestor), root)
         return found
 
-    def changed_since(self, revision: int) -> set[str]:
-        """File entries whose records changed after ``revision`` in the current database
-        generation, including removals, from Castle's change discovery."""
-        return {
-            change.entry.entry_id
-            for change in self._changes(revision + 1)
-            if change.entry.kind == "file"
-        }
+    def changed_since(self, revision: int) -> Iterator[tuple[str, int]]:
+        """Changed files, including removals, in Castle's (revision, entry) order."""
+        for change in self._changes(revision + 1):
+            if change.entry.kind == "file":
+                yield change.entry.entry_id, change.touched_revision
 
     def operation(self, operation_id: str):
         from castle.namespace import namespace_operation
@@ -2293,6 +2290,9 @@ class _Run:
             self._import_legacy()
         ceiling, candidates = self._candidates()
         candidates = sorted(set(candidates) | self.imported)
+        # The admission revision is a safe lower bound for every entry we read.
+        # A later check of one entry says nothing about any of its siblings.
+        self._checked_at = dict.fromkeys(candidates, revision)
         yielded = False
         live = self._live(candidates)
         ordered = sorted(candidates, key=lambda e: (live[e].size or 0, e) if e in live else (0, e))
@@ -2322,9 +2322,13 @@ class _Run:
                 and item.code not in ("intent-mismatch", "legacy-unmatched", "no-stage")
             )
         ]
-        requeued = unsettled + unreached
-        self.volatile.mark_dirty(requeued, source="requeue")
-        self.unsettled = len(set(requeued))
+        self.volatile.mark_dirty(unsettled + unreached, source="requeue")
+        # A named pass may leave another call's marks in place. Include those and
+        # marks written after the discovery ceiling in the persisted lag count.
+        pending = self.volatile.conn.execute(
+            "SELECT COUNT(DISTINCT entry_id) FROM dirty"
+        ).fetchone()[0]
+        covered = self._covered_revision(revision)
         summary = usage.summary()
         result = BringCurrentResult(
             request.operation_id,
@@ -2354,9 +2358,10 @@ class _Run:
                 "UPDATE operations SET result=? WHERE operation_id=?",
                 (_result_document(result), request.operation_id),
             )
-            self.derived.set_counter("observed_revision", self.revision)
-            self.derived.set_meta("observed_generation", self.generation)
-            self.derived.set_counter("unsettled", self.unsettled)
+            if covered is not None:
+                self.derived.set_counter("observed_revision", covered)
+                self.derived.set_meta("observed_generation", self.generation)
+            self.derived.set_counter("unsettled", pending)
         return result
 
     def _observed(self) -> None:
@@ -2681,12 +2686,36 @@ class _Run:
                         row[0] for row in self.derived.conn.execute("SELECT entry_id FROM entries")
                     }
                 with self.shelf._handle.mutex:
-                    found |= self.castle.changed_since(since)
+                    found.update(key for key, _ in self.castle.changed_since(since))
         if request.update is not None:
             found.add(request.update.entry_id)
         found |= {item.entry_id for item in request.observations}
         found |= set(request.reembed)
         return ceiling, sorted(found)
+
+    def _covered_revision(self, admission: int) -> int | None:
+        """Advance discovery only through complete revisions. Full discovery
+        accounts for every change through admission. A partial pass starts at
+        the saved cursor. Neither may skip a later write seen by an entry check.
+        """
+        since = admission
+        refused = {item.entry_id for item in self.outcomes if item.code == "intent-mismatch"}
+        if self.request.entry_ids is not None or refused:
+            generation = self.derived.meta("observed_generation")
+            if self.request.resume_only or generation not in (None, self.generation):
+                # Only discovery can resynchronize an excision. Resuming a stage
+                # deliberately leaves entries with no stage untouched.
+                return None
+            since = self.derived.counter("observed_revision")
+        if since < self.revision:
+            with self.shelf._handle.mutex:
+                for entry_id, touched in self.castle.changed_since(since):
+                    if touched > self.revision:
+                        break
+                    if entry_id in refused or self._checked_at.get(entry_id, 0) < touched:
+                        # One Castle mutation can touch several files at once.
+                        return touched - 1
+        return self.revision
 
     def _live(self, entry_ids: list[str]) -> dict[str, Entry]:
         if not entry_ids:
@@ -4786,20 +4815,23 @@ class _Run:
 
     def _fence(self, prepared: _Prepared) -> None:
         """Before the serialized commit: has another writer changed this entry?"""
+        entry_id = prepared.entry.entry_id
         with self.shelf._handle.mutex:
             revision = self.castle.observe_revision()
-            if revision == self.revision:
+            if revision == self._checked_at[entry_id]:
                 return
-            fresh = self.castle.read_entries([prepared.entry.entry_id]).get(prepared.entry.entry_id)
+            fresh = self.castle.read_entries([entry_id]).get(entry_id)
         self.revision = revision
         if prepared.action == "remove":
-            if fresh is None:
-                return
-        elif (
-            fresh is not None
-            and fresh.cas_id == prepared.entry.cas_id
-            and fresh.path == prepared.entry.path
-        ):
+            current = fresh is None
+        else:
+            current = (
+                fresh is not None
+                and fresh.cas_id == prepared.entry.cas_id
+                and fresh.path == prepared.entry.path
+            )
+        if current:
+            self._checked_at[entry_id] = revision
             return
         # The bytes or the name the stage embeds changed (a rename changes the name row
         # and the staged path). Nothing was persisted for this stage yet: requeue, never

@@ -14,6 +14,7 @@ import palace.index.core as palace_core
 import pytest
 from palace.index import _errors as palace_errors
 
+from biblios import open_shelf
 from biblios.control import ConsumerError
 from biblios.progress import EntryProgress, diagnose, indexed_files
 from biblios.testing import HashEmbedder
@@ -317,6 +318,75 @@ def test_status_reads_a_committed_view_while_a_worker_reconciles(tmp_path: Path)
             assert reader_thread.is_alive()
         reader_thread.join(30)
         assert not reader_thread.is_alive() and listed == [3]
+
+
+@pytest.mark.parametrize("when", ["before", "during"])
+def test_indexing_one_entry_cannot_skip_a_sibling(tmp_path: Path, when: str) -> None:
+    """Failure mode: a named pass or a late revision check for A advances discovery
+    past B. Storage is intact but no ordinary pass will ever make B searchable."""
+    shelf, settings = make_shelf(tmp_path)
+    embedder = HashEmbedder()
+    with shelf:
+        shelf.add("seed.txt", b"harbour")
+        shelf.reconcile(settings, embedder=embedder)
+        a = shelf.add("a.txt", b"topaz")
+        if when == "before":
+            shelf.add("b.txt", b"jasmine")
+
+        def progress(row: EntryProgress) -> None:
+            if when == "during" and row.stage == "converting" and row.entry_id == a.entry_id:
+                shelf.add("b.txt", b"jasmine")
+
+        result = shelf.reconcile(
+            settings,
+            embedder=embedder,
+            entry_ids=[a.entry_id] if when == "before" else None,
+            progress=progress,
+        )
+        assert _accepted(result) == [a.entry_id]
+        b = shelf.stat("b.txt")
+        assert shelf.download(b.entry_id) == b"jasmine"
+        assert shelf.index_status().lagging, "a sibling was reported current without indexing"
+
+    with open_shelf(tmp_path / "shelf") as reopened:
+        next_pass = reopened.reconcile(settings, embedder=embedder)
+        assert _accepted(next_pass) == [b.entry_id]
+        answer = reopened.search("jasmine", embedder=embedder, rerank=False)
+        assert any(hit.entry_id == b.entry_id and "jasmine" in hit.chunk for hit in answer.hits)
+        assert not answer.indexing
+
+
+def test_a_sibling_replaced_after_discovery_is_checked_before_publication(tmp_path: Path) -> None:
+    """Failure mode: checking A consumes the new revision and B publishes its old bytes."""
+    shelf, settings = make_shelf(tmp_path)
+    embedder = HashEmbedder()
+    with shelf:
+        a = shelf.add("a.txt", b"small")
+        b = shelf.add("b.txt", b"older, larger document")
+
+        def replace_sibling(row: EntryProgress) -> None:
+            if row.stage == "converting" and row.entry_id == a.entry_id:
+                shelf.update("b.txt", b"jasmine")
+
+        result = shelf.reconcile(settings, embedder=embedder, progress=replace_sibling)
+        assert result.outcome(b.entry_id).code == "stale-view", "published obsolete sibling"
+        assert _accepted(result) == [a.entry_id]
+        assert _accepted(shelf.reconcile(settings, embedder=embedder)) == [b.entry_id]
+        assert shelf.verify().ok
+
+
+def test_a_named_pass_keeps_unrelated_yielded_work_visible(tmp_path: Path) -> None:
+    """Failure mode: a successful named call resets lag while another entry is queued."""
+    shelf, settings = make_shelf(tmp_path)
+    with shelf:
+        a = shelf.add("a.txt", b"topaz")
+        b = shelf.add("b.txt", b"jasmine")
+        embedder = HashEmbedder()
+        assert shelf.reconcile(settings, embedder=embedder, should_yield=lambda: True).yielded
+        shelf.reconcile(settings, embedder=embedder, entry_ids=[a.entry_id])
+        assert shelf.index_status().lagging, "a partial pass hid queued work"
+        assert _accepted(shelf.reconcile(settings, embedder=embedder)) == [b.entry_id]
+        assert not shelf.index_status().lagging
 
 
 def test_a_tag_set_during_a_step_survives_it(tmp_path: Path) -> None:

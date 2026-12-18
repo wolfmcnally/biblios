@@ -168,3 +168,4 @@ This is the entry-point brief. Research and design briefs that follow are indexe
 
 - [Metadata authority](metadata-authority.md): Castle is the authority for current attributes and filenames, mirrors are content, and header fields Castle does not control are searchable as attributed metadata (operator, 2026-11-13).
 - [Provider throttling](provider-throttling.md): Palace's typed provider failures, retry rule, request pacer and deadline scope, and how Biblios classifies, stops and accounts for a throttle (operator, 2026-11-17).
+- [Live tables](live-tables.md) explores row-level storage, concurrent editing and search, with measured file experiments and a proposed Python API.

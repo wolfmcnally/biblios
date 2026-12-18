@@ -42,7 +42,7 @@ def _parser() -> argparse.ArgumentParser:
         "set-tags": "Replace a file's tags and optionally dates",
         "reconcile": "Bring mirrors and index up to date, reporting progress",
         "grant": "Grant a never-converted entry its first mirror (explicit first ingestion)",
-        "status": "Report the index's lag and per-entry progress",
+        "status": "Report index lag, revisions and maintained counts",
         "verify": "Verify the shelf and, when sealed, its seal",
         "verify-seal": "Verify a sealed artifact's recorded digests",
         "seal": "Make a current shelf a portable read-only artifact",

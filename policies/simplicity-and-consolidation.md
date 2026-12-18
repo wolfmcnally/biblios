@@ -76,7 +76,7 @@ A conceptual-economy finding must be comparative. Name the unnecessary concept o
 
 **It is not a mandate to refactor outside the phase.** Duplication you notice in code the phase does not touch is a tangent: record it once and defer it, per the *Monotonic progress* invariant. The third occurrence forces consolidation when your change is what creates it.
 
-**It does not relax [`greenfield-until-released.md`](greenfield-until-released.md).** Replacing a wrong shape directly is not "adding structure," and keeping a compat path is not "avoiding an abstraction."
+**Preserve [backward compatibility](backward-compatibility.md).** Simplify internals while keeping released callers and supported shelves working.
 
 ## Verification
 

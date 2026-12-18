@@ -48,6 +48,16 @@ Use an `entry_id` from the result to read a mirror page or recover the original 
 ./bin/python -m biblios download --shelf my-shelf ENTRY_ID --output recovered.txt
 ```
 
+## Recover a missing search result
+
+On a writable shelf, run an ordinary `reconcile` after new writes. If a document stored with versions 0.7.0 through 0.7.3 is still missing even though `status` reports a current index, an earlier partial pass or concurrent write may have left a gap. Run `reconcile` with `--entry ENTRY_ID` if you know the affected entry. For an unknown set, use a sweep. Both use your configured providers and may incur charges.
+
+```sh
+./bin/python -m biblios reconcile --shelf my-shelf --config config/settings.yaml --config-root config --sweep --json
+```
+
+Inspect each outcome and repeat the search. A sweep also discovers direct edits to mirrors throughout the shelf. A file that could not be converted stays stored and remains unavailable to search.
+
 ## Curate and inspect
 
 Every command requires `--shelf DIRECTORY`. Namespace paths refer to entries inside that shelf; source files and output destinations refer to the filesystem. Quote paths containing spaces. For move and copy, the destination is the full new path, including its name, and its parent directory must exist.
@@ -68,7 +78,7 @@ Every command requires `--shelf DIRECTORY`. Namespace paths refer to entries ins
 | `set-tags PATH [--tag TAG] [--date NAME=VALUE \| --clear-dates]` | Replace tags; omit date options to preserve dates, use repeated `--date` to replace them, or `--clear-dates` to remove all dates. |
 | `reconcile --config FILE --config-root ROOT` | Bring mirrors and index current with progress; optional repeated `--entry ENTRY_ID` after editing a mirror, and `--sweep` to find unobserved mirror edits. |
 | `grant PATH` | Give a never-converted entry its first mirror at the next reconcile. |
-| `status` | Report index lag and per-entry progress. |
+| `status` | Report index lag, revisions and maintained counts. |
 | `search QUERY [--limit N] [--no-rerank]` | Search one shelf or several repeated shelf arguments. |
 | `resolve ENTRY_ID` | Find an entry's current path. |
 | `read ENTRY_ID [--page N]` | Read its mirror or a page. |

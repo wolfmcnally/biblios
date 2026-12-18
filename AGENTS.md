@@ -9,7 +9,7 @@ These rules govern every action in this repo. They are placed above both zones s
 
 1. **Deliver gate-proved work; the user owns judgment and the destructive git surface.** Once a phase closes with every gate green, the orchestrator commits and fast-forward-pushes it; outside phases, a change is committed locally once the checks it could break pass, and one full gate on the exact tree qualifies the push — staging only its explicit paths (never `git add -A` or `git add .`, since this checkout may be shared), re-verifying the live tree and staged diff, and checking the resulting commit against the intended file list, with no agent credit and never `--no-verify`. Scope-owned nonforced routine completion cleanup follows [delivery resource disposition](policies/human-in-the-loop.md#delivery-resource-disposition); forced deletion and uncertain custody remain excluded. Everything else stays the user's: `git tag`, `git reset --hard`, `git branch -D`, `git rebase`, `git checkout --`, `git clean -fd`, force-pushing, creating or selecting a remote, and any history rewrite. An unexpected path in `git status`, a shared file whose hunks cannot be attributed safely, an **unresolved** hook refusal, a missing or ambiguous upstream, a rejected push, divergence, or residual dirt **parks delivery** — report it and wait; never work around it. A hook refusal whose cause the diagnostic names, whose defect is in the agent's own work, and whose correction is safe and already authorized is work to finish: correct it, rerun the rejecting check against the staged content, renew every gate whose candidate moved, and retry with all hooks enabled — never disable, bypass, weaken or conceal a hook, and never retry unchanged input. **Delivery is not acceptance.** Manual, perceptual, product, and custody criteria — and the phase's `User Demo:` protocol — stay open for the user *after* the work is delivered, and the orchestrator never claims them. What does block a phase from closing at all is an unresolved *gate*: a failed build gate, an unmet executable criterion, an open `DECIDE` ripple. Full policies: [`policies/human-in-the-loop.md`](policies/human-in-the-loop.md) and [`policies/commit-staging.md`](policies/commit-staging.md).
 
-2. **Greenfield until released: no backward-compatibility code.** Do not write legacy aliases, `@deprecated` markers, schema migrations to read older formats, transitional code paths, version-conditional branches, or "compat" shims of any kind. When an earlier shape turns out wrong, replace it directly and update every call site, fixture, test, sample data file, brief, plan, and doc in the same phase. This rule ends only when the project ships a stable external release and explicitly amends the policy. Full policy: [`policies/greenfield-until-released.md`](policies/greenfield-until-released.md).
+2. **Preserve backward compatibility.** Biblios has shipped. Bug fixes must keep released APIs, CLI behavior, configuration and supported shelves working. Verify affected callers and saved data. Any breaking change needs a separate, explicit operator decision and a transition plan. See [Backward compatibility](policies/backward-compatibility.md).
 
 If the user explicitly restricts or waives one of these rules for a named scope ("keep Phase 1.1 local — don't push it"; "keep the v1 reader for one week so I can re-render"), record it verbatim in the phase's END block. Restrictions and waivers are one-shot; the next phase reverts to the default. A restriction narrows delivery only — it never relaxes a gate and never closes a parked criterion.
 
@@ -29,6 +29,7 @@ Biblios builds standalone, portable knowledge bases ("shelves") that can be sear
 - [AWS qualification results: one approved run](briefs/aws-qualification-results.md)
 - [Metadata authority: Castle owns attributes and filenames; mirrors own content](briefs/metadata-authority.md)
 - [Provider throttling: typed failures, pacing and outcomes](briefs/provider-throttling.md)
+- [Live tables, row updates and search](briefs/live-tables.md)
 
 ## Project surfaces
 
@@ -106,7 +107,7 @@ Every applicable policy binds.
 - [Paths](policies/repo-relative-paths.md)
 - [Isolation](policies/project-isolation.md)
 - [Simplicity](policies/simplicity-and-consolidation.md)
-- [Greenfield](policies/greenfield-until-released.md)
+- [Backward compatibility](policies/backward-compatibility.md)
 
 ## Universal repo layout
 
@@ -174,7 +175,7 @@ Rationale: [methodology](briefs/methodology.md#operating-invariants-and-vocabula
 - **Safe acceleration.** Run independent required tests in parallel by default within resource limits; document concrete reasons for serial groups and prevent nested worker oversubscription. Use substantial, obvious low-risk time savings within scope, preserving correctness, coverage, determinism, the selected product review contract and both gates. No optimization tangents.
 - **Atomic toolchain.** Runtime, metadata, lockfile, setup, focused/full tests, receipts, proofs and callers move together. Use repository wrappers; bad overrides and failed probes never fall back. Keep required evidence in durable private storage outside the reviewable tree or explicitly ignored; temporary storage is only disposable execution scratch.
 - **Methodology routing.** All authorized methodology work, including `teach` and `learn`, is one-shot by the primary with commit and fast-forward-push authority after required checks. No delegated planning/coding or independent review/critique. Applies across harnesses and model tiers. Read [review lanes](policies/review-lanes.md).
-- **Portable parity.** Canonical sources and thin mirrors; repo-relative committed paths; isolated deliverable. Greenfield replacement and delivery/human-judgment boundaries follow the hard rules.
+- **Portable parity.** Canonical sources and thin mirrors; repo-relative committed paths; isolated deliverable. Backward compatibility and delivery/human-judgment boundaries follow the hard rules.
 
 ### Activity log (`log/entries/`)
 

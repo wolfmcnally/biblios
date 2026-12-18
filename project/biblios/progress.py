@@ -36,9 +36,9 @@ STAGES = ("stored", "converting", "indexing", "searchable", "unconverted", "with
 class EntryProgress:
     """One entry's place on the way from stored bytes to a searchable index.
 
-    ``stored`` and ``unconverted`` come from :func:`index_status`; ``converting`` and
-    ``indexing`` (with ``done`` and ``total`` counting the chunks Palace embeds for that
-    one entry) come only from a running reconcile step's progress callback.
+    A reconcile callback reports conversion, indexing and the entry's outcome.
+    During indexing, ``done`` and ``total`` count chunks for that entry. Only a
+    full :func:`diagnose` lists entries alongside the shelf's status.
     """
 
     shelf_id: str
@@ -71,7 +71,8 @@ class IndexStatus:
     isolated: int = 0
     """Entries withheld for their own mirror state; they never block the others."""
     # ``files`` and ``pending`` are None when unknown. ``lagging`` is true while the
-    # watermark is behind the namespace revision, or a diagnosis found an entry pending.
+    # watermark is behind, work remains queued, the store was lost or diagnosis found
+    # an entry pending.
 
 
 def watermark_path(shelf: Shelf) -> Path:
