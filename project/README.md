@@ -20,12 +20,12 @@ uv sync --locked --managed-python
 uv run --locked --managed-python python -c "import biblios; print(biblios.__version__)"
 ```
 
-The source package and wheel require the published v1.0.0 tags of Castle, Conric, Drawbridge and Palace. The source lockfile records the exact commits and the third-party versions. Use the locked source installation above to reproduce that set. A wheel installation resolves compatible third-party versions at install time. Installation needs access to GitHub and the Python package index. No private account configuration or AI coding harness is required.
+The source package and wheel require the published v1.0.1 tags of Castle, Conric, Drawbridge and Palace. The source lockfile records the exact commits and the third-party versions. Use the locked source installation above to reproduce that set. A wheel installation resolves compatible third-party versions at install time. Installation needs access to GitHub and the Python package index. No private account configuration or AI coding harness is required.
 
-For the [1.0.1 wheel](https://github.com/wolfmcnally/biblios/releases/tag/v1.0.1), download `biblios-1.0.1-py3-none-any.whl` and `SHA256SUMS` into a new directory. Compare the following result with the wheel’s line in `SHA256SUMS`. Install only if they match.
+For the [1.0.2 wheel](https://github.com/wolfmcnally/biblios/releases/tag/v1.0.2), download `biblios-1.0.2-py3-none-any.whl` and `SHA256SUMS` into a new directory. Compare the following result with the wheel’s line in `SHA256SUMS`. Install only if they match.
 
 ```sh
-shasum -a 256 biblios-1.0.1-py3-none-any.whl
+shasum -a 256 biblios-1.0.2-py3-none-any.whl
 ```
 
 ```sh
@@ -33,7 +33,7 @@ uv venv --python 3.12 .venv
 ```
 
 ```sh
-uv pip install --python .venv/bin/python biblios-1.0.1-py3-none-any.whl
+uv pip install --python .venv/bin/python biblios-1.0.2-py3-none-any.whl
 ```
 
 After installing the wheel, use the executable in that environment.

@@ -781,6 +781,16 @@
       "with": "        print(\"\\n\".join(sorted(DRIFT)))\n        return 0"
     }
   },
+  "pytest:tests/test_check_infra.py::test_offline_synthesis_check_passes_with_credentials_withheld": {
+    "command": "./bin/test -n 0 'tests/test_check_infra.py::test_offline_synthesis_check_passes_with_credentials_withheld' -q --tb=short",
+    "defect": "Leave the offline synthesis workspace in caller temporary storage after a successful check.",
+    "expect": "offline synthesis retained temporary output",
+    "plant": {
+      "path": "infra/check_qualification.py",
+      "replace": "return _qualify(Path(scratch))",
+      "with": "return _qualify(Path(tempfile.mkdtemp(prefix=\"biblios-infra-\")))"
+    }
+  },
   "pytest:tests/test_check_release_worktrees.py::test_a_directory_below_the_checkout_top_is_not_a_release_checkout": {
     "defect": "The root is not compared with the top of the checkout",
     "expect": "DIRECTORY BELOW THE CHECKOUT TOP PASSED",

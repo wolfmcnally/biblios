@@ -1,16 +1,18 @@
-# Biblios 1.0.1 release and upgrade guide
+# Biblios 1.0.2 release and upgrade guide
 
-Biblios 1.0.1 includes indexed live table rows in terminal searches. Version 1.0.0 introduced live tables and changed removal and replacement on all supported shelves. Python 3.12 and 3.13 are supported on macOS and Linux. Windows and other Python versions are unqualified. Keep original documents and inspect the changes on a disposable copy before updating.
+Biblios 1.0.2 updates the four required Git dependencies to 1.0.1. Terminal searches have included indexed live table rows since 1.0.1. Version 1.0.0 introduced live tables and changed removal and replacement on all supported shelves. Python 3.12 and 3.13 are supported on macOS and Linux. Windows and other Python versions are unqualified. Keep original documents and inspect the changes on a disposable copy before updating.
 
 ## Install and use
 
-See README.md for a source-checkout installation, command help and a hermetic example. Git and uv are prerequisites because the four substrate libraries are pinned to their published v1.0.0 tags. The lockfile records the exact resolved commits. A generic package with the same name on an index is not a substitute. The wheel records the same Git requirements, so installers need Git and access to GitHub as well as the Python package index.
+See README.md for a source-checkout installation, command help and a hermetic example. Git and uv are prerequisites because the four substrate libraries are pinned to their published v1.0.1 tags. The lockfile records the exact resolved commits. A generic package with the same name on an index is not a substitute. The wheel records the same Git requirements, so installers need Git and access to GitHub as well as the Python package index.
 
 The CLI has 25 operations. It adds `cleanup-status` and `drain-cleanup` to curation, grants, reconciliation, search, reads, verification and sealing. The library also supports live tables, mixed search and explicit historical excision. MCP is not included. See [ADOPTION.md](ADOPTION.md).
 
 ## Update and uninstall
 
-**Moving from 1.0.0 changes terminal search.** When `biblios search` or `python -m biblios search` prints to a terminal without `--json`, files and eligible rows share one ranking and limit. Selected, indexed row text can reach the configured reranker. Use `--files-only` to retain the former behavior, including for a script that runs in a terminal. With `--json`, a pipe or a redirected output file, use `--include-rows` to request both. Python callers still opt in with `include_rows=True`. This patch requires no reindex, data migration or dependency update.
+**Moving from 1.0.1 to 1.0.2 requires no shelf migration or reindex.** Update the package and its dependencies together. Search defaults, configuration, the Python API and storage formats stay the same.
+
+**Moving from 1.0.0 changes terminal search.** When `biblios search` or `python -m biblios search` prints to a terminal without `--json`, files and eligible rows share one ranking and limit. Selected, indexed row text can reach the configured reranker. Use `--files-only` to retain the former behavior, including for a script that runs in a terminal. With `--json`, a pipe or a redirected output file, use `--include-rows` to request both. Python callers still opt in with `include_rows=True`.
 
 Keep the same Python minor version for a shelf on every machine. Castle records the Unicode version used to compare names. CPython 3.12 uses Unicode 15.0 and 3.13 uses 15.1. Switching between them can produce `namespace-format-unsupported` even with the same Biblios version. Reopen with the original runtime. A Unicode mismatch does not require a legacy migration.
 

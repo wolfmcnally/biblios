@@ -1,16 +1,20 @@
-# Biblios 1.0.1 release preparation
+# Biblios 1.0.2 release preparation
 
-Biblios 1.0.1 includes searchable live table rows alongside files in the terminal. **Future removals permanently erase the selected history on every supported shelf.** Close the shelf, save an independent backup and upgrade all clients before moving from an earlier shelf format. Read the [upgrade and recovery instructions](project/RELEASE.md#update-and-uninstall) before adopting it.
+Biblios 1.0.2 updates the dependencies used for files, live tables and search. **Future removals permanently erase the selected history on every supported shelf.** Close the shelf, save an independent backup and upgrade all clients before moving from an earlier shelf format. Read the [upgrade and recovery instructions](project/RELEASE.md#update-and-uninstall) before adopting it.
 
 ## Intended artifacts
 
-The v1.0.1 release includes `biblios-1.0.1-py3-none-any.whl`, `biblios-1.0.1.tar.gz` and `SHA256SUMS`. Both packages declare the same Git dependencies. Git and uv fetch public prerequisites. Use Python 3.12 or 3.13 on macOS or Linux. The managed checkout uses Python 3.12. Windows is unqualified. See [installation](project/README.md). The release includes no PyPI upload, hosted documentation, model weights, OCR executable, private configuration or user corpus.
+The v1.0.2 release includes `biblios-1.0.2-py3-none-any.whl`, `biblios-1.0.2.tar.gz` and `SHA256SUMS`. Both packages declare the same Git dependencies. Git and uv fetch public prerequisites. Use Python 3.12 or 3.13 on macOS or Linux. The managed checkout uses Python 3.12. Windows is unqualified. See [installation](project/README.md). The release includes no PyPI upload, hosted documentation, model weights, OCR executable, private configuration or user corpus.
+
+## Changes in 1.0.2
+
+Biblios now uses the [1.0.1 releases](#dependency-releases) of Castle, Conric, Drawbridge and Palace. These patches clean up temporary test files and align the configuration dependency across the packages. The offline infrastructure check now removes its generated templates and traces when it exits. The application code, terminal and programmatic search defaults, data formats and configuration are unchanged. Upgrading from 1.0.1 needs no migration or reindex.
 
 ## Changes in 1.0.1
 
 - Run `biblios search` in a terminal to rank files and current indexed rows together on a shelf or stack. The configured reranker can receive selected row text. Use `--files-only` to exclude rows.
 - JSON requested with `--json` and output sent to pipes or files still default to file hits. Use `--include-rows` for mixed results. Python search still defaults to `include_rows=False`.
-- The shelf format, indexing rules and [dependency releases](#dependency-releases) are unchanged. No reindex or migration is needed from 1.0.0.
+- Version 1.0.1 kept the shelf format, indexing rules and dependency releases from 1.0.0. That update required no reindex or migration.
 
 ## Changes in 1.0.0
 
@@ -26,14 +30,14 @@ Keep the same Python minor version for a shelf on every machine. Castle records 
 
 Distribute a sealed copy for reading. After a move, keep it sealed to search its existing index. Unsealing at a different path can leave rows unavailable to search and cause writes to refuse with `index-root-moved`. Direct row reads remain available. Edit at the original location or prepare a new index in the new layout.
 
-### Dependency releases
+## Dependency releases
 
 | Dependency | Resolved commit | Role |
 | --- | --- | --- |
-| [Castle 1.0.0](https://github.com/wolfmcnally/castle/releases/tag/v1.0.0) | [ede6db748cb8506441a2d77908a563dbea1d4bc3](https://github.com/wolfmcnally/castle/commit/ede6db748cb8506441a2d77908a563dbea1d4bc3) | Namespace, current rows, links and excision |
-| [Palace 1.0.0](https://github.com/wolfmcnally/palace/releases/tag/v1.0.0) | [d6c95b3357a6f291a053be70623ca8bbcc142214](https://github.com/wolfmcnally/palace/commit/d6c95b3357a6f291a053be70623ca8bbcc142214) | Text projections, index disposal and search |
-| [Drawbridge 1.0.0](https://github.com/wolfmcnally/drawbridge/releases/tag/v1.0.0) | [2f059599568d5c2a628e2e2a0d79c27149510c07](https://github.com/wolfmcnally/drawbridge/commit/2f059599568d5c2a628e2e2a0d79c27149510c07) | Document conversion |
-| [Conric 1.0.0](https://github.com/wolfmcnally/conric/releases/tag/v1.0.0) | [e1b66f2766863d97e3acb205cd11584c50f92acc](https://github.com/wolfmcnally/conric/commit/e1b66f2766863d97e3acb205cd11584c50f92acc) | Configuration |
+| [Castle 1.0.1](https://github.com/wolfmcnally/castle/releases/tag/v1.0.1) | [d3a19c3f2cec8d0a47f33af7b52e2816e28425ef](https://github.com/wolfmcnally/castle/commit/d3a19c3f2cec8d0a47f33af7b52e2816e28425ef) | Namespace, current rows, links and excision |
+| [Palace 1.0.1](https://github.com/wolfmcnally/palace/releases/tag/v1.0.1) | [9e21ee50df8afc7133bf13a22f105113c9fa7add](https://github.com/wolfmcnally/palace/commit/9e21ee50df8afc7133bf13a22f105113c9fa7add) | Text projections, index disposal and search |
+| [Drawbridge 1.0.1](https://github.com/wolfmcnally/drawbridge/releases/tag/v1.0.1) | [3c47c075839101330b9aa6bd18a857f509794960](https://github.com/wolfmcnally/drawbridge/commit/3c47c075839101330b9aa6bd18a857f509794960) | Document conversion |
+| [Conric 1.0.1](https://github.com/wolfmcnally/conric/releases/tag/v1.0.1) | [6ab4c203b58d7d6c5d12095c2a7fbbb8ec41efff](https://github.com/wolfmcnally/conric/commit/6ab4c203b58d7d6c5d12095c2a7fbbb8ec41efff) | Configuration |
 | [Vellric 1.0.0](https://github.com/wolfmcnally/vellric/releases/tag/v1.0.0) | [d0f4655c42bcef575170d5e0bb4717335047a574](https://github.com/wolfmcnally/vellric/commit/d0f4655c42bcef575170d5e0bb4717335047a574) | Separate PDF converter used in qualification |
 
 The package metadata and lock select the first four releases. Use the source lockfile to reproduce the checked third-party versions. Installing the wheel directly can select newer compatible versions. The optional PDF qualification environment installs Vellric separately and pins its dependency tree. The package never bundles Vellric or grants permission to send documents to external services.

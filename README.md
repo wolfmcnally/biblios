@@ -6,7 +6,7 @@ Biblios keeps files, live tables and a search index together in a directory call
 
 **Biblios 1.0.0 removes data permanently, including on older shelves.** It erases the selected history, edited mirrors, index records and last-owned source bytes. Replacement hides the previous content immediately and schedules cleanup. Upgrade readers together and preserve independent copies before adopting this [retention change](project/RELEASE.md#update-and-uninstall).
 
-**In 1.0.1, terminal search includes both documents and indexed live table rows.** Run `biblios search --shelf my-shelf ferry` to search both. Use `--files-only` to exclude rows. With `--json` or redirected output, add `--include-rows` to include them. [Python defaults](project/ADOPTION.md#live-tables) stay file-only.
+**Since 1.0.1, terminal search has included both documents and indexed live table rows.** Run `biblios search --shelf my-shelf ferry` to search both. Use `--files-only` to exclude rows. With `--json` or redirected output, add `--include-rows` to include them. [Python defaults](project/ADOPTION.md#live-tables) stay file-only.
 
 See the [compatibility policy](policies/backward-compatibility.md) and [application integration guide](project/ADOPTION.md) for binding, retry and history. MCP is not included. A shelf provides no encryption, authentication or authorization. Protect sensitive material in the surrounding application and storage.
 
@@ -28,7 +28,7 @@ cd biblios
 ./bin/setup
 ```
 
-Setup installs the locked environment and probes its dependencies. A new installation needs access to GitHub and the Python package index. The library requires the published v1.0.0 tags of Castle, Conric, Drawbridge and Palace. The lockfile records their exact Git commits. An unrelated index package with the same name is not a replacement. See the [standalone package instructions](project/README.md) for a source archive or wheel.
+Setup installs the locked environment and probes its dependencies. A new installation needs access to GitHub and the Python package index. The library requires the published v1.0.1 tags of Castle, Conric, Drawbridge and Palace. The lockfile records their exact Git commits. An unrelated index package with the same name is not a replacement. See the [standalone package instructions](project/README.md) for a source archive or wheel.
 
 ## Try it
 

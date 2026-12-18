@@ -119,10 +119,11 @@ CLI_REFUSAL = f"Need to perform AWS calls for account {FICTITIOUS_ACCOUNT}, but 
 
 def _environment(out: Path, *, plant: str | None, fictitious: bool) -> dict[str, str]:
     guard_dir = out / "guard"
-    guard_dir.mkdir(exist_ok=True)
+    guard_dir.mkdir(parents=True, exist_ok=True)
     (guard_dir / "sitecustomize.py").write_text(SOCKET_GUARD)
     env = sanitized_environment()
     env["CDK_OUTDIR"] = str(out / "cdk.out")
+    env["TMPDIR"] = str(out)
     env["CDK_DISABLE_VERSION_CHECK"] = "1"
     env["PYTHONPATH"] = str(guard_dir) + (
         os.pathsep + env["PYTHONPATH"] if env.get("PYTHONPATH") else ""
@@ -138,11 +139,12 @@ def _environment(out: Path, *, plant: str | None, fictitious: bool) -> dict[str,
     return env
 
 
-def synthesize(plant: str | None = None, *, fictitious: bool = False) -> tuple[int, Path, str]:
+def synthesize(
+    out: Path, plant: str | None = None, *, fictitious: bool = False
+) -> tuple[int, Path, str]:
     """Synthesize in-process into a fresh directory outside the repository, under the socket
     guard. `fictitious` supplies a made-up account and region, which the app passes to no
     stack of its own; it exists for the planted lookup."""
-    out = Path(tempfile.mkdtemp(prefix="biblios-infra-check-"))
     env = _environment(out, plant=plant, fictitious=fictitious)
     completed = subprocess.run(
         ["uv", "run", "--locked", "--no-sync", "--managed-python", "python", "app.py"],
@@ -156,7 +158,7 @@ def synthesize(plant: str | None = None, *, fictitious: bool = False) -> tuple[i
 
 
 def synthesize_through_cli(
-    plant: str | None = None, *, fictitious: bool = False, stack: str | None = None
+    out: Path, plant: str | None = None, *, fictitious: bool = False, stack: str | None = None
 ) -> tuple[int, Path, str]:
     """Synthesize through the pinned CDK CLI with an external `--output`, the route a deploy
     takes; the CLI, not the app, is what performs context lookups."""
@@ -165,7 +167,6 @@ def synthesize_through_cli(
             "REFUSED: the pinned CDK CLI is not installed under .kickoff/infra-tools; "
             "run ./bin/setup"
         )
-    out = Path(tempfile.mkdtemp(prefix="biblios-infra-cli-"))
     env = _environment(out, plant=plant, fictitious=fictitious)
     argv = [str(PINNED_CDK), "synth", "--no-notices", "--quiet", "--output", str(out / "cli.out")]
     if stack:
@@ -543,13 +544,18 @@ CHECKS: tuple[tuple[str, Assertion, tuple[Mutant, ...]], ...] = (
 
 
 def main() -> int:
+    with tempfile.TemporaryDirectory(prefix="biblios-infra-") as scratch:
+        return _qualify(Path(scratch))
+
+
+def _qualify(root: Path) -> int:
     if any(k.startswith("AWS_ACCESS") or k == "AWS_PROFILE" for k in sanitized_environment()):
         print(
             "QUALIFICATION CHECK FAILED: credential variables survived sanitization",
             file=sys.stderr,
         )
         return 1
-    code, out, log = synthesize()
+    code, out, log = synthesize(root / "direct")
     if code != 0:
         print(log, file=sys.stderr)
         print("QUALIFICATION CHECK FAILED: synthesis failed", file=sys.stderr)
@@ -579,7 +585,7 @@ def main() -> int:
                 print(f"FAILED  {name}: mutant {index} passed the check")
     local_cdk_out = HERE / "cdk.out"
     had_local = local_cdk_out.exists()
-    cli_code, cli_out, cli_log = synthesize_through_cli()
+    cli_code, cli_out, cli_log = synthesize_through_cli(root / "cli")
     cli_templates = all((cli_out / f"{name}.template.json").is_file() for name in STACKS)
     if cli_code != 0 or not cli_templates:
         failures.append("pinned CLI synthesis with --output failed")
@@ -589,7 +595,7 @@ def main() -> int:
         print("FAILED  cli-synthesis: wrote inside the repository")
     else:
         print("ok      cli-synthesis (external --output, templates present)")
-    plant_code, _, plant_log = synthesize(plant="lookup")
+    plant_code, _, plant_log = synthesize(root / "direct-lookup", plant="lookup")
     if plant_code == 0 or IN_PROCESS_REFUSAL not in plant_log:
         failures.append(
             "planted lookup in-process: expected the no-account refusal "
@@ -599,7 +605,7 @@ def main() -> int:
     else:
         print(f"ok      planted-lookup in-process refused ({IN_PROCESS_REFUSAL})")
     cli_plant_code, _, cli_plant_log = synthesize_through_cli(
-        plant="lookup", fictitious=True, stack="biblios-planted-lookup"
+        root / "cli-lookup", plant="lookup", fictitious=True, stack="biblios-planted-lookup"
     )
     if cli_plant_code == 0 or CLI_REFUSAL not in cli_plant_log:
         failures.append(
