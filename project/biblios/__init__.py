@@ -101,17 +101,46 @@ from biblios.pipeline import (
     literal_inputs,
     render_escaped,
 )
-from biblios.progress import EntryProgress, IndexStatus, index_status
+from biblios.progress import EntryProgress, IndexStatus, TableIndexStatus, index_status
+from biblios.row_index import RowBatch, RowHit, RowWait, RowWorker, TableProgress
 from biblios.seal import SealRecord, seal, unseal, verify_seal
 from biblios.search import Hit, ManifestRow, Page, SearchResult, ServedStage, Withheld
 from biblios.shelf import SHELF_SCHEMA, Mutation, Shelf, ShelfManifest, init_shelf, open_shelf
 from biblios.stack import Stack, StackResult, open_stack
+from biblios.tables import (
+    Attachment,
+    Cell,
+    Column,
+    Eq,
+    LiveTable,
+    Row,
+    RowCursor,
+    RowPage,
+    RowReceipt,
+    RowWrite,
+)
 from biblios.verify import VerifyReport
 
 # One home for the version: the installed distribution's own metadata.
 __version__ = _distribution_version("biblios")
 
 __all__ = [
+    "RowBatch",
+    "RowHit",
+    "RowWait",
+    "RowWorker",
+    "TableProgress",
+    "TableIndexStatus",
+    "Attachment",
+    "Cell",
+    "Column",
+    "Eq",
+    "LiveTable",
+    "Row",
+    "RowCursor",
+    "RowPage",
+    "RowReceipt",
+    "RowWrite",
     "ShelfBinding",
     "bind_shelf",
     "open_bound_shelf",

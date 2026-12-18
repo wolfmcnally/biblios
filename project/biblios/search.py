@@ -16,10 +16,11 @@ from palace.index.pacing import check_scope
 from palace.rerank import Reranker, RerankStatus
 
 from biblios.binding import local_backend
-from biblios.control import CallControl, controlled
+from biblios.control import CallControl, ConsumerError, controlled
 from biblios.entries import Entry
 from biblios.errors import BibliosError, UndeclaredEmbedderError
 from biblios.progress import index_status
+from biblios.row_index import RowCheck, RowHit
 from biblios.shelf import Shelf
 
 if TYPE_CHECKING:
@@ -93,7 +94,7 @@ class Hit:
 
 @dataclass(frozen=True, slots=True)
 class SearchResult:
-    hits: tuple[Hit, ...]
+    hits: tuple[Hit | RowHit, ...]
     rerank_status: RerankStatus
     withheld: tuple[Withheld, ...]
     """Entries whose chunks were retrieved but not served, each with its category."""
@@ -137,6 +138,7 @@ def search(
     reranker: Reranker | None = None,
     rerank: bool = True,
     strict: bool = False,
+    include_rows: bool = False,
     _vector_cache: VectorCache | None = None,
     _distinct: DistinctSources | None = None,
     _control: CallControl | None = None,
@@ -144,11 +146,12 @@ def search(
     """``_vector_cache`` and ``_distinct`` are internal to the bound seam
     (:meth:`biblios.consumer.BoundShelf.search` passes its admitted acceleration and its
     fenced distinct request)."""
+    _check_mode(include_rows, _distinct)
     store = shelf.palace_store
     local_backend(store)
     if not embedder_config_path(store).exists():
         raise UndeclaredEmbedderError(f"no embedder selector declared at {store}")
-    status = index_status(shelf)
+    status = index_status(shelf, include_rows=include_rows)
     revision, searchable_revision, indexing = (
         status.revision,
         status.searchable_revision,
@@ -190,6 +193,7 @@ def search(
         _distinct,
         limit,
         _control,
+        include_rows,
     )
     served = checks[shelf.shelf_id]
     return SearchResult(
@@ -199,11 +203,18 @@ def search(
         stages=served.stages(),
         revision=revision,
         searchable_revision=searchable_revision,
-        indexing=indexing,
+        indexing=indexing
+        or served.rows.incomplete
+        or (include_rows and index_status(shelf).lagging),
         observations=served.observations(),
         vector_routes=_routes(ranked.vector_cache, lambda _store: shelf.shelf_id),
         distinct=report,
     )
+
+
+def _check_mode(include_rows: bool, distinct) -> None:
+    if type(include_rows) is not bool or (include_rows and distinct is not None):
+        raise ConsumerError("request-invalid", stage="search")
 
 
 def _distinct_report(outcome, returned: int, limit: int, refused: int = 0):
@@ -235,7 +246,18 @@ class _RerankerFence:
         pass  # Injected providers remain caller-owned.
 
 
-def _execute(members, prepared, execute, locate, reranker, vector_cache, distinct, limit, control):
+def _execute(
+    members,
+    prepared,
+    execute,
+    locate,
+    reranker,
+    vector_cache,
+    distinct,
+    limit,
+    control,
+    include_rows,
+):
     """Admit before disclosure, then judge the returned hits on fresh authority."""
     from palace.index import call_scope
     from palace.prepared import CandidatePolicy, DistinctResults
@@ -248,7 +270,7 @@ def _execute(members, prepared, execute, locate, reranker, vector_cache, distinc
     with ExitStack() as stack:
         for member in members:
             stack.enter_context(searching(member, control))
-            check = _ServingCheck(member)
+            check = _ServingCheck(member, include_rows)
             stack.callback(check.close)
             checks[member.shelf_id] = check
             stores[member.palace_store.resolve()] = check
@@ -271,19 +293,26 @@ def _execute(members, prepared, execute, locate, reranker, vector_cache, distinc
                 control.check("search")
             refused += 1
             if path:
-                stores[store.resolve()].damaged(Path(path).stem, status)
+                target = stores[store.resolve()]
+                if path.startswith("rows/"):
+                    target.withhold_row(path)
+                else:
+                    target.damaged(Path(path).stem, status)
 
         def stale():
             return any(check.stale() for check in checks.values())
 
         selection = _Selection(distinct, locate, checks) if distinct is not None else None
+        exclude = not include_rows and any(member._table_store for member in members)
         with call_scope(cancelled=stale):
             ranked = execute(
                 prepared,
                 reranker=None if reranker is None else _RerankerFence(reranker, control),
                 vector_cache=vector_cache,
                 distinct=None if selection is None else DistinctResults(selection.key, limit),
-                candidate_policy=CandidatePolicy(allow, on_unverified=unverified),
+                candidate_policy=CandidatePolicy(
+                    allow, exclude_directory="rows" if exclude else None, on_unverified=unverified
+                ),
             )
         if selection is not None:
             hits = selection.assemble(ranked.hits, ranked.status)
@@ -402,10 +431,11 @@ class _ServingCheck:
     to verify, never acted on by a reader.
     """
 
-    def __init__(self, shelf: Shelf) -> None:
+    def __init__(self, shelf: Shelf, include_rows: bool = False) -> None:
         from biblios.derived import read_derived
 
         self.shelf = shelf
+        self.rows = RowCheck(shelf, include_rows)
         self.store = read_derived(shelf.palace_store)
         self._candidates: dict[str, tuple | str] = {}
         self._approved: dict[str, tuple] = {}
@@ -608,8 +638,21 @@ class _ServingCheck:
             else _EVIDENCE_STATUS.get(status, "evidence-missing"),
         )
 
+    def withhold_row(self, path: str) -> None:
+        if self.rows.include:
+            self.rows.incomplete = True
+            tid = path.split("/")[1]
+            record = self.shelf._entry(tid)
+            if record and record.kind == "table":
+                self._withhold(tid, "row-unavailable")
+
     def admit(self, evidence) -> bool:
         if not evidence.path:
+            return False
+        if evidence.path.startswith("rows/"):
+            if self.rows.admit(evidence):
+                return True
+            self.withhold_row(evidence.path)
             return False
         entry_id = Path(evidence.path).stem
         result = self._authorize(entry_id, evidence.chunk_id, evidence, self._candidates)
@@ -621,6 +664,8 @@ class _ServingCheck:
 
     def stale(self) -> bool:
         """A retry would send the whole original batch. Any changed input vetoes it."""
+        if self.rows.approved and self.rows.stale():
+            return True
         for entry_id, expected in self._approved.items():
             verified = self._verify(entry_id)
             if isinstance(verified, str):
@@ -652,7 +697,16 @@ class _ServingCheck:
             return None
         return entry, stage, row
 
-    def hit(self, hit, status: RerankStatus, evidence) -> Hit | None:
+    def hit(self, hit, status: RerankStatus, evidence) -> Hit | RowHit | None:
+        # Palace expands returned paths under the recorded root. Route by
+        # the logical path from the retrieval snapshot, including on copies.
+        if evidence and evidence.path and evidence.path.startswith("rows/"):
+            row_hit = self.rows.hit(hit, status, evidence)
+            if row_hit is None:
+                self.withhold_row(evidence.path)
+            return row_hit
+        if Path(hit.path).parent.parent.name == "rows" and not hit.path.endswith(".md"):
+            return None
         entry_id = Path(hit.path).stem
         authorized = self._authorize(entry_id, hit.chunk_id, evidence, self._verified)
         if authorized is None:

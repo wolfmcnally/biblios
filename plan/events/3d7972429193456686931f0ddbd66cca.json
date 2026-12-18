@@ -1,0 +1,10 @@
+{
+  "from": null,
+  "id": "3d7972429193456686931f0ddbd66cca",
+  "owner": null,
+  "phase": "searchable-live-tables",
+  "previous": null,
+  "reason": "New phase; not a claim or acceptance",
+  "state": "not-started",
+  "writer": "stable-maintainer"
+}

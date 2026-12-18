@@ -1,0 +1,15 @@
+---
+title: Interrupt a write inside the cleanup transaction when qualifying reopen
+scope: local
+proposed_surface: test
+source: kickoff
+slug: uncovered-raven
+status: candidate
+filed: '2026-12-18'
+occurrences:
+- date: '2026-12-18'
+  ref: "searchable-live-tables \u2014 an uncommitted ledger writer left a rollback\
+    \ journal on owner reopen"
+---
+
+Raising an exception on either side of a commit leaves a usable database. Terminating a disposable writer with uncommitted changes on disk left a rollback journal. An initial read-only query could prevent the owner from recovering the shelf. Exercise an interrupted transaction that actually writes pages, confirm the journal exists and use the public owner reopen before checking surviving data and completed rollback.

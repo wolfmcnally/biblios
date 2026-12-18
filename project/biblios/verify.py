@@ -28,7 +28,9 @@ class VerifyReport:
 
 
 def verify_shelf(shelf: Shelf) -> VerifyReport:
-    problems: list[str] = []
+    from biblios import row_index
+
+    problems: list[str] = list(row_index.problems(shelf))
     castle = cas.verify(shelf.castle_root)
     if not castle.ok:
         problems.extend(f"castle: {error}" for error in castle.errors)

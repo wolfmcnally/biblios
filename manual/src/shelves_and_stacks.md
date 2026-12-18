@@ -10,7 +10,7 @@ A shelf is one directory. Preserve the entire directory, including user-edited m
   castle/        initial content store
   castle-…/      successor stores after cleanup
   cleanup.sqlite active store name, pending cleanup and compact receipts when enabled
-  namespace/     the shelf's file tree; each entry has a stable id, a path, bytes and metadata
+  namespace/     file tree, named tables, current row values, links and compact receipts
   namespace.lock Castle's domain lock for the namespace
   mirror/        one Markdown mirror per file entry, owned by the user once created
   palace/        the search index, derived
@@ -30,13 +30,34 @@ Replacing a source prevents new reads, searches and model attempts from using it
 
 Replay the identical request and operation ID after an interruption. A retired request returns its original revision without the erased identities. Reopen under the same local ownership for recovery. Upgrade every client before the first change. Older clients refuse the managed shelf format. Backups and prior provider disclosures remain outside the shelf.
 
+## Live tables
+
+For messages, observations or other frequently edited records, give each table a path in the shelf. One table uses one entry. A sibling file, folder or table cannot reuse its name. Other folders may have their own table of that name. A rename or move preserves the table identity. A copy preserves the current row values under a new table identity. A namespace snapshot records the entry without archiving its cells.
+
+```python
+from biblios import Column
+
+messages = shelf.create_table(
+    "messages",
+    columns=(Column("body"), Column("priority", "integer")),
+    searchable=("body",),
+)
+added = messages.insert({"body": "Ferry at six", "priority": 1})
+edited = messages.update(added.row_id, {"body": "Ferry at seven"}, if_version=1)
+current = messages.get(added.row_id, if_version=edited.version)
+```
+
+Read rows immediately. Only the selected text reaches the row index. Pass `include_rows=True` to a shelf or stack search in Python for mixed hits. Check the returned row version when reading a hit. The index can lag while earlier versions are already hidden. A wait for a specific receipt does no work on its own. See [Consumer Adoption](consumer_adoption.md#keep-row-search-current) for service and retry choices.
+
+Attach an existing shelf file by entry ID and exact content address. Files follow their own conversion and search rules. Unsupported media stay downloadable. Removing a row, table or containing directory **also removes the files whose last links disappear**, even at other paths. A second file entry can preserve the same bytes independently. Applications handle previews.
+
 ## The index lags
 
 Curation commits the source bytes and listing first. You can read them immediately. Call `shelf.reconcile(settings)` to discover changes, convert new material and update the index. Biblios starts with smaller files and publishes each entry independently. A copy made through Biblios gets its own first mirror on reconciliation. A rename changes the indexed filename. A direct mirror edit belongs to you. Name the entry with `entry_ids=[entry_id]` or use `sweep=True` to find unobserved edits across the shelf.
 
 Pass `progress` to see each entry's conversion, chunk counts during indexing and outcome. Use `should_yield` to stop admitting entries and let work already started finish. The next ordinary pass can pick up unfinished entries. If you ask for only A while B is pending, or add B while A is being embedded, B remains discoverable. Replacing a pending source can produce a `stale-view` outcome. The next pass reads the newer source.
 
-Use `shelf.index_status().lagging` to decide whether the index is behind. Compare `revision` with `searchable_revision` to see how far change discovery has advanced. The two can match while a yielded entry is still queued. The status also reports whether the index is built and the maintained searchable, unconverted and isolated counts. It avoids scanning the shelf, so `files` and `pending` are unknown (`None`) and `entries` is empty. Use the progress callback or inspect the per-entry outcomes returned by `reconcile` for details.
+Use `shelf.index_status().lagging` to decide whether the index is behind. Compare `revision` with `searchable_revision` to see how far change discovery has advanced. The two can match while a yielded entry is still queued. The status also reports whether the index is built and the maintained searchable, unconverted and isolated counts. Ordinary status leaves the file totals `files` and `pending` unknown (`None`) and `entries` empty. When tables are present it also follows their change feeds. Each reports its own sequence and pending work. Use the progress callback or inspect the per-entry outcomes returned by `reconcile` for details.
 
 `search` never waits for the index. It answers from what the index holds, and the result says `indexing` when the shelf is behind; a shelf whose store is not built yet answers no hits rather than an error. A hit is answered only for an entry that is live, whose conversion is current, and whose mirror the index holds at that very digest, so a replacement whose new chunks are not yet committed never answers with the old ones. The application drives file reconciliation, as the stack demo does. The cleanup worker handles disposal separately.
 

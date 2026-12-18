@@ -27,7 +27,7 @@ from typing import Any
 
 from castle.namespace import NamespaceError, SnapshotRecord, open_namespace
 
-from biblios import cleanup
+from biblios import cleanup, row_index
 from biblios.errors import BibliosError, IndexLagError
 from biblios.progress import (
     diagnose,
@@ -56,7 +56,13 @@ DIGESTED = (
     "palace/meta/embedder.toml",
     "palace/watermark.json",
 )
-_DIGESTS = {SEAL_SCHEMA: DIGESTED, _MANAGED_SEAL: (*DIGESTED, cleanup._LEDGER)}
+_TABLE_SEAL = "biblios.seal/3"
+_DIGESTS = {
+    SEAL_SCHEMA: DIGESTED,
+    _MANAGED_SEAL: (*DIGESTED, cleanup._LEDGER),
+    # Table writes deliberately do not advance the namespace revision.
+    _TABLE_SEAL: (*DIGESTED, cleanup._LEDGER, "namespace/namespace.sqlite"),
+}
 _FIELDS = {"schema", "generation", "sealed_at", "snapshot", "sealed_revision", "digests"}
 _SNAPSHOT_FIELDS = {"snapshot_id", "cas_id", "size", "captured_revision"}
 
@@ -134,12 +140,18 @@ def seal(shelf: Shelf) -> SealRecord:
         if shelf.sealed:
             raise BibliosError(f"shelf {shelf.shelf_id} is already sealed")
         require_identity(shelf)
+        if shelf._row_lock.locked() or shelf._row_worker is not None:
+            raise BibliosError("stop row indexing before sealing")
+        if any(table.pending for table in row_index.progress(shelf)):
+            raise IndexLagError("rows are pending; reconcile before sealing")
         if shelf.cleanup_status().pending:
             shelf.drain_cleanup()
         if not store_built(shelf):
             raise BibliosError("the index has never been built; reconcile before sealing")
         # The explicit diagnosis is the one place readiness is evaluated anew.
         status, _expected, _withheld = diagnose(shelf)
+        if errors := row_index.problems(shelf):
+            raise BibliosError(errors[0])
         if status.pending:
             raise IndexLagError(
                 f"the index lags: {status.pending} pending, revision {status.revision}, "
@@ -180,6 +192,8 @@ def _transition(shelf: Shelf) -> SealRecord:
         manifest = replace(shelf.manifest, mode="sealed", generation=shelf.manifest.generation + 1)
         staged_manifest.write_text(manifest.dumps())
         schema = _MANAGED_SEAL if manifest.schema == cleanup.MANAGED_SCHEMA else SEAL_SCHEMA
+        if shelf._table_store:
+            schema = _TABLE_SEAL
         digests = {
             name: _digest(staged_manifest if name == MANIFEST_NAME else shelf.root / name)
             for name in _DIGESTS[schema]
@@ -224,7 +238,9 @@ def verify_seal(shelf: Shelf) -> VerifyReport:
         record = SealRecord.read(record_path)
     except BibliosError as error:
         return VerifyReport(ok=False, problems=(str(error),))
-    if (shelf.manifest.schema == cleanup.MANAGED_SCHEMA) != (record.schema == _MANAGED_SEAL):
+    if (shelf.manifest.schema == cleanup.MANAGED_SCHEMA) != (
+        record.schema != SEAL_SCHEMA
+    ) or shelf._table_store != (record.schema == _TABLE_SEAL):
         problems.append("seal does not match the shelf's cleanup contract")
     for name, expected in record.digests.items():
         path = shelf.root / name
@@ -257,6 +273,10 @@ def verify_seal(shelf: Shelf) -> VerifyReport:
         else:
             if mode != "delete":
                 problems.append(f"index journal is {mode!r}, not the rollback journal")
+    if record.schema == _TABLE_SEAL:
+        for name in (cleanup._LEDGER, "namespace/namespace.sqlite"):
+            if _sidecars(shelf.root / name) or (shelf.root / (name + "-journal")).exists():
+                problems.append(f"sealed sidecar present for {name}")
     for sidecar in _sidecars(db):
         problems.append(f"index sidecar present: {sidecar.name}")
     return VerifyReport(ok=not problems, problems=tuple(problems))
@@ -274,10 +294,12 @@ def unseal(root: Path) -> Shelf:
             _set_journal(db, "wal")
         replace(manifest, mode="dynamic").write(root / MANIFEST_NAME)
         (root / SEAL_NAME).unlink(missing_ok=True)
+        shelf = Shelf(root, ShelfManifest.read(root / MANIFEST_NAME), handle)
+        cleanup.resume(shelf)
+        return shelf
     except BaseException:
         handle.close()
         raise
-    return Shelf(root, ShelfManifest.read(root / MANIFEST_NAME), handle)
 
 
 def _stores(root: Path) -> list[Path]:
@@ -315,4 +337,5 @@ def _sidecars(db: Path) -> list[Path]:
 
 
 def _digest(path: Path) -> str:
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    with path.open("rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()

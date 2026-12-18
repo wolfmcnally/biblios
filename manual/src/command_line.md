@@ -92,6 +92,12 @@ Every command requires `--shelf DIRECTORY`. Namespace paths refer to entries ins
 
 `add`, `mkdir`, `update`, `rename`, `move`, `copy`, `remove` and `grant` accept `--operation-id ID`, forwarded unchanged to the library for idempotent retries. Other commands do not add their own retry mechanism. Use each command's `--help` for its argument grammar.
 
+## Tables in a shelf
+
+`ls` and `stat` identify a table as a single entry. `status` reports progress per live table alongside the file counters. Ordinary reconciliation also indexes selected row text and can incur provider charges. CLI search stays file-only. Use the Python library to create and edit rows, attach files or search a mixture of rows and files.
+
+Removing a table or its parent permanently removes its rows and the files whose last links disappear. This can affect files in other directories. Keep separate entries for any documents you want to retain.
+
 ## Output and errors
 
 Every command accepts `--json`. JSON preserves the complete library result with its field names: dataclasses become objects, tuples become arrays, and downloaded bytes become one base64 string. Without that flag, structured results are indented JSON, `read` writes mirror text, and `download` writes raw bytes to stdout or `--output FILE`. `--json` and `--output` cannot be combined.

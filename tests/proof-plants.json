@@ -432,6 +432,186 @@
       "with": "    if len({(i.provider, i.dim) for i in distinct}) > 1:\n"
     }
   },
+  "pytest:project/tests/test_tables.py::test_a_create_retry_follows_only_its_original_table": {
+    "command": "./bin/test -n 0 'project/tests/test_tables.py::test_a_create_retry_follows_only_its_original_table' -q",
+    "defect": "Trust an earlier creation target without binding the original request.",
+    "expect": "a retry switched identities or accepted a different request",
+    "plant": {
+      "path": "project/biblios/tables.py",
+      "replace": "                if previous.kind != \"create-table\" or previous.entry_id != tid:",
+      "with": "                tid = previous.entry_id\n                if previous.kind != \"create-table\":"
+    }
+  },
+  "pytest:project/tests/test_tables.py::test_a_folded_table_name_can_prevent_attachment_release": {
+    "command": "./bin/test -n 0 'project/tests/test_tables.py::test_a_folded_table_name_can_prevent_attachment_release' -q",
+    "defect": "Ignore the surviving folded namespace key when previewing the linked file with its table.",
+    "expect": "a folded name stranded the release after the source commit",
+    "plant": {
+      "path": "project/biblios/cleanup.py",
+      "replace": "    inspect(unicodedata.normalize(\"NFC\", entry.name.casefold()))",
+      "with": "    pass"
+    }
+  },
+  "pytest:project/tests/test_tables.py::test_a_refused_sweep_leaves_the_request_available": {
+    "command": "./bin/test -n 0 'project/tests/test_tables.py::test_a_refused_sweep_leaves_the_request_available' -q",
+    "defect": "Check a resident worker but omit an explicit row pass at the start of a requested full sweep.",
+    "expect": "a refused sweep consumed its only file receipt",
+    "plant": {
+      "path": "project/biblios/shelf.py",
+      "replace": "                and (self._row_worker is not None or self._row_lock.locked())",
+      "with": "                and self._row_worker is not None"
+    }
+  },
+  "pytest:project/tests/test_tables.py::test_a_seal_cannot_settle_a_pending_withdrawal": {
+    "command": "./bin/test -n 0 'project/tests/test_tables.py::test_a_seal_cannot_settle_a_pending_withdrawal' -q",
+    "defect": "Let seal finish a submitted column withdrawal before refusing unsettled rows.",
+    "expect": "a seal admitted unsettled work or a later row write",
+    "plant": {
+      "path": "project/biblios/seal.py",
+      "replace": "        if any(table.pending for table in row_index.progress(shelf)):",
+      "with": "        if False:"
+    }
+  },
+  "pytest:project/tests/test_tables.py::test_a_search_selection_receipt_only_waits_for_its_own_changes": {
+    "command": "./bin/test -n 0 'project/tests/test_tables.py::test_a_search_selection_receipt_only_waits_for_its_own_changes' -q",
+    "defect": "Compute a completed column-selection receipt from all subsequent table work.",
+    "expect": "a later insert changed a settled selection outcome",
+    "plant": {
+      "path": "project/biblios/row_index.py",
+      "replace": "state = _table_progress(shelf, db, table, saved.sequence)",
+      "with": "state = _table_progress(shelf, db, table, table.sequence)"
+    }
+  },
+  "pytest:project/tests/test_tables.py::test_competing_row_versions_have_a_single_winner": {
+    "command": "./bin/test -n 0 'project/tests/test_tables.py::test_competing_row_versions_have_a_single_winner' -q",
+    "defect": "Ignore the snapshot-bound continuation across a concurrent update.",
+    "expect": "an old continuation or competing write survived the commit",
+    "plant": {
+      "path": "project/biblios/tables.py",
+      "replace": "where=where, after=after, limit=limit",
+      "with": "where=where, after=None, limit=limit"
+    }
+  },
+  "pytest:project/tests/test_tables.py::test_erase_recovers_last_links_and_discards_the_projection": {
+    "command": "./bin/test -n 0 'project/tests/test_tables.py::test_erase_recovers_last_links_and_discards_the_projection' -q",
+    "defect": "Complete the recovered release without removing the erased row path from the index.",
+    "expect": "recovery left excised data or lost an independent owner",
+    "plant": {
+      "path": "project/biblios/cleanup.py",
+      "replace": "        history._retire_index(shelf.local_binding(), [], rows=[row_index.path(tid, key)])",
+      "with": "        pass"
+    }
+  },
+  "pytest:project/tests/test_tables.py::test_import_dependency_stops_erasure_before_any_effect": {
+    "command": "./bin/test -n 0 'project/tests/test_tables.py::test_import_dependency_stops_erasure_before_any_effect' -q",
+    "defect": "Omit retained references in the very table used for last-link preflight.",
+    "expect": "an unsafe attachment release changed the shelf",
+    "plant": {
+      "path": "project/biblios/cleanup.py",
+      "replace": "        if preview[1].intersection(contents):",
+      "with": "        if False:"
+    }
+  },
+  "pytest:project/tests/test_tables.py::test_known_response_at_a_busy_writer_can_resume": {
+    "command": "./bin/test -n 0 'project/tests/test_tables.py::test_known_response_at_a_busy_writer_can_resume' -q",
+    "defect": "Retain a dispatch hold after receiving vectors, then time out acquiring the writer.",
+    "expect": "a completed call became an uncertain dispatch",
+    "plant": {
+      "path": "project/biblios/row_index.py",
+      "replace": "staged = replace(live, state=\"prepared\", proof=proof, uncertain=0, failure=None)",
+      "with": "staged = replace(live, state=\"prepared\", proof=proof, uncertain=1, failure=\"provider-outcome-unknown\")"
+    }
+  },
+  "pytest:project/tests/test_tables.py::test_numbered_row_parts_retire_together": {
+    "command": "./bin/test -n 0 'project/tests/test_tables.py::test_numbered_row_parts_retire_together' -q",
+    "defect": "Assign the first part number to every chunk of an oversized row.",
+    "expect": "a long row lost part identity or left a retired part behind",
+    "plant": {
+      "path": "project/biblios/row_index.py",
+      "replace": "        return job, i + 1, len(parts)",
+      "with": "        return job, 1, len(parts)"
+    }
+  },
+  "pytest:project/tests/test_tables.py::test_portable_seal_covers_unindexed_cells": {
+    "command": "./bin/test -n 0 'project/tests/test_tables.py::test_portable_seal_covers_unindexed_cells' -q",
+    "defect": "Omit the source database from a portable table seal.",
+    "expect": "a sealed transfer missed a change to an unindexed cell",
+    "plant": {
+      "path": "project/biblios/seal.py",
+      "replace": "    _TABLE_SEAL: (*DIGESTED, cleanup._LEDGER, \"namespace/namespace.sqlite\"),",
+      "with": "    _TABLE_SEAL: (*DIGESTED, cleanup._LEDGER),"
+    }
+  },
+  "pytest:project/tests/test_tables.py::test_recover_a_committed_projection_but_repair_a_missing_one": {
+    "command": "./bin/test -n 0 'project/tests/test_tables.py::test_recover_a_committed_projection_but_repair_a_missing_one' -q",
+    "defect": "Redispatch without checking the expected projection after a lost acknowledgement.",
+    "expect": "progress confused a lost acknowledgement with a lost index",
+    "plant": {
+      "path": "project/biblios/row_index.py",
+      "replace": "    if job.proof or plan is None:",
+      "with": "    if plan is None:"
+    }
+  },
+  "pytest:project/tests/test_tables.py::test_row_throttle_stops_admission_and_survives_reopen": {
+    "command": "./bin/test -n 0 'project/tests/test_tables.py::test_row_throttle_stops_admission_and_survives_reopen' -q",
+    "defect": "Return terminal failure on a definite provider rejection even though the row has a retry time.",
+    "expect": "a rejected call lost its backoff or its pending outcome",
+    "plant": {
+      "path": "project/biblios/row_index.py",
+      "replace": "    if uncertain:\n        return RowWait(\"failed\", failure or \"provider-outcome-unknown\")",
+      "with": "    if uncertain or failure == \"provider-throttled\":\n        return RowWait(\"failed\", failure or \"provider-outcome-unknown\")"
+    }
+  },
+  "pytest:project/tests/test_tables.py::test_selected_values_only_in_embedding_and_one_union_rerank": {
+    "command": "./bin/test -n 0 'project/tests/test_tables.py::test_selected_values_only_in_embedding_and_one_union_rerank' -q",
+    "defect": "Project every text column regardless of disclosure selection.",
+    "expect": "row projection or routing disclosed the wrong text",
+    "plant": {
+      "path": "project/biblios/row_index.py",
+      "replace": "        if column.name in selected:",
+      "with": "        if column.kind == \"text\":"
+    }
+  },
+  "pytest:project/tests/test_tables.py::test_the_file_receipt_survives_a_busy_row_pass": {
+    "command": "./bin/test -n 0 'project/tests/test_tables.py::test_the_file_receipt_survives_a_busy_row_pass' -q",
+    "defect": "Propagate row contention after a committed file pass, suppressing the first file receipt.",
+    "expect": "row admission hid a completed file result",
+    "plant": {
+      "path": "project/biblios/shelf.py",
+      "replace": "                    if error.effect != \"none\":",
+      "with": "                    if error.effect != \"none\" or error.code == \"row-worker-busy\":"
+    }
+  },
+  "pytest:project/tests/test_tables.py::test_uncertain_delivery_requires_an_explicit_retry": {
+    "command": "./bin/test -n 0 'project/tests/test_tables.py::test_uncertain_delivery_requires_an_explicit_retry' -q",
+    "defect": "Grant implicit permission to retry an uncertain delivery on reopen.",
+    "expect": "reopening silently retried an uncertain dispatch",
+    "plant": {
+      "path": "project/biblios/row_index.py",
+      "replace": "            jobs = _batch(shelf, limit, retry_uncertain)",
+      "with": "            jobs = _batch(shelf, limit, True)"
+    }
+  },
+  "pytest:project/tests/test_tables.py::test_withdrawal_during_rerank_stops_retry_and_late_hit": {
+    "command": "./bin/test -n 0 'project/tests/test_tables.py::test_withdrawal_during_rerank_stops_retry_and_late_hit' -q",
+    "defect": "Let reranking retry after selection withdrawal.",
+    "expect": "withdrawal failed to fence a retry or a late search result",
+    "plant": {
+      "path": "project/biblios/search.py",
+      "replace": "        if self.rows.approved and self.rows.stale():",
+      "with": "        if False:"
+    }
+  },
+  "pytest:project/tests/test_tables.py::test_worker_does_not_publish_a_deleted_row": {
+    "command": "./bin/test -n 0 'project/tests/test_tables.py::test_worker_does_not_publish_a_deleted_row' -q",
+    "defect": "Allow the paused embedder to dispatch again after deletion.",
+    "expect": "late work revived a deleted row",
+    "plant": {
+      "path": "project/biblios/row_index.py",
+      "replace": "            return not _current(shelf, job)",
+      "with": "            return False"
+    }
+  },
   "pytest:project/tests/test_unaccepted_removal.py::test_a_forged_first_mirror_record_moves_nothing_without_the_callers_origin": {
     "command": "./bin/test -n 0 'project/tests/test_unaccepted_removal.py::test_a_forged_first_mirror_record_moves_nothing_without_the_callers_origin' -q",
     "defect": "Lose the caller's origin refusal after a forged grant is checked.",

@@ -28,7 +28,17 @@ from biblios.control import CallControl
 from biblios.entries import Entry
 from biblios.errors import BibliosError, MixedIdentityError, UndeclaredEmbedderError
 from biblios.progress import IndexStatus, index_status
-from biblios.search import Hit, Page, ServedStage, Withheld, _distinct_report, _execute, _routes
+from biblios.search import (
+    Hit,
+    Page,
+    RowHit,
+    ServedStage,
+    Withheld,
+    _check_mode,
+    _distinct_report,
+    _execute,
+    _routes,
+)
 from biblios.shelf import Shelf
 
 if TYPE_CHECKING:
@@ -43,7 +53,7 @@ if TYPE_CHECKING:
 class StackResult:
     """The union of a stack search, in Palace's fused-then-reranked order."""
 
-    hits: tuple[Hit, ...]
+    hits: tuple[Hit | RowHit, ...]
     rerank_status: RerankStatus
     withheld: tuple[Withheld, ...]
     """Entries whose retrieved chunks were not served, per shelf, with the category."""
@@ -92,7 +102,10 @@ class Stack:
             raise BibliosError(f"no shelf {shelf_id} in this stack") from None
 
     def status(self) -> dict[str, IndexStatus]:
-        return {shelf.shelf_id: index_status(shelf) for shelf in self._shelves}
+        return self._status(include_rows=True)
+
+    def _status(self, *, include_rows: bool) -> dict[str, IndexStatus]:
+        return {s.shelf_id: index_status(s, include_rows=include_rows) for s in self._shelves}
 
     def search(
         self,
@@ -103,6 +116,7 @@ class Stack:
         reranker: Reranker | None = None,
         rerank: bool = True,
         strict: bool = False,
+        include_rows: bool = False,
         _vector_cache: VectorCache | None = None,
         _distinct: DistinctSources | None = None,
         _control: CallControl | None = None,
@@ -112,9 +126,10 @@ class Stack:
 
         ``_vector_cache`` and ``_distinct`` are internal to the bound seam
         (:meth:`BoundStack.search`); an unbuilt member is not searched and has no route."""
+        _check_mode(include_rows, _distinct)
         for shelf in self._shelves:
             local_backend(shelf.palace_store)
-        status = self.status()
+        status = self._status(include_rows=include_rows)
         indexing = tuple(
             shelf.shelf_id for shelf in self._shelves if status[shelf.shelf_id].lagging
         )
@@ -158,7 +173,17 @@ class Stack:
             _distinct,
             limit,
             _control,
+            include_rows,
         )
+        if include_rows:
+            status = self.status()
+            indexing = tuple(
+                key
+                for key, current in status.items()
+                if current.lagging
+                or key in indexing
+                or (key in checks and checks[key].rows.incomplete)
+            )
         return StackResult(
             hits=hits,
             rerank_status=found.status,

@@ -44,6 +44,14 @@ The example stores, converts, indexes, searches, reads and renames the file, the
 
 For real retrieval, declare the provider and model in an explicit Conric configuration. Biblios forwards the `palace`, `drawbridge` and `vellric` sections to those components; it does not start a service or silently select a fallback. A remote provider may transmit selected content and incur its ordinary charges. See [Get Started](manual/src/getting_started.md) and [Command-Line Tool](manual/src/command_line.md) for configuration, curation, JSON output, search and sealing.
 
+To try live tables with invented data, run the [offline example](project/examples/live_tables.py). It creates a message and a ticket in a temporary shelf, corrects the message and shows what survives removal. Supply different text with `--message`, `--correction` and `--query`.
+
+```sh
+./bin/python project/examples/live_tables.py
+```
+
+A shelf can hold many tables. A single entry holds each table's identity. Rows have independent versions. Select which text fields enter the index and pass `include_rows=True` for mixed file and row results. [Live tables](project/ADOPTION.md#live-tables) explains concurrency, search delay and permanent deletion of last-linked attachments.
+
 ## Prerequisites and limits
 
 Drawbridge converts supported formats. External conversion tools and model services are separately installed and configured. Plain-text and Markdown workflows need no OCR engine; other formats may require `file`, Tesseract or Vellric. Unsupported sources remain stored and are reported as unconverted. Vellric has its own AGPL terms and is not bundled. No model weights or OCR executable ship in Biblios's package. See [notices](project/NOTICE).

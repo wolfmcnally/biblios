@@ -262,6 +262,11 @@ def preview(bound: BoundShelf, request: ExcisionRequest) -> ExcisionProposal:
             },
             request.expected_revision,
         )
+        if bound._shelf._table_store and any(
+            (entry := bound._shelf._entry(key)) and entry.kind == "table" for key in value.entry_ids
+        ):
+            # A table's last links must be released together by managed removal.
+            raise ConsumerError("table-removal-required", stage="history")
         proposed = None
         if value.request is not None:
             proposed = replace(
@@ -911,6 +916,53 @@ def _records_directory(binding: ShelfBinding, entry_id: str) -> Path:
     return directory
 
 
+def _retire_index(binding: ShelfBinding, files, *, tables=(), rows=()) -> None:
+    """Forget exact paths, flush cached vectors and compact even after interrupted deletes."""
+    from biblios.acceleration import evict_store
+
+    evict_store(binding.palace_root)
+    database = binding.palace_root / "index" / "chunks.sqlite"
+    if database.is_file():
+        connection = sqlite3.connect(database)
+        try:
+            connection.enable_load_extension(True)
+            sqlite_vec.load(connection)
+            connection.enable_load_extension(False)
+            paths = [entry_id + ".md" for entry_id in files]
+            paths.extend(rows)
+            if tables:
+                # Include even a commit whose progress acknowledgement was lost.
+                removed = set(tables)
+                paths.extend(
+                    name
+                    for (name,) in connection.execute(
+                        "SELECT path FROM files WHERE path GLOB 'rows/*' "
+                        "UNION SELECT path FROM chunks WHERE path GLOB 'rows/*'"
+                    )
+                    if name.split("/")[1] in removed
+                )
+            for path in paths:
+                delete_path(
+                    conn=connection,
+                    watch_root=str(binding.mirror_root.resolve()),
+                    path_str=path,
+                )
+            compact_index(conn=connection)
+            if any(
+                connection.execute(
+                    "SELECT 1 FROM files WHERE path=? UNION ALL "
+                    "SELECT 1 FROM chunks WHERE path=? LIMIT 1",
+                    (path, path),
+                ).fetchone()
+                for path in paths
+            ):
+                raise ConsumerError(
+                    "index-disposal-incomplete", stage="history", effect="recovery-required"
+                )
+        finally:
+            connection.close()
+
+
 def _disposition(binding: ShelfBinding, document: dict) -> tuple[str, ...]:
     """Idempotent derived cleanup, already fenced by the single Palace writer. Returns
     the retained files a content selection kept (see :func:`_dispose_retained`)."""
@@ -947,25 +999,7 @@ def _disposition(binding: ShelfBinding, document: dict) -> tuple[str, ...]:
     for entry, old in pairs.items():
         recorded.update(_recorded_by_content(binding, [entry], old))
     kept_live = _dispose_recorded_mirrors(binding, recorded)
-    from biblios.acceleration import evict_store
-
-    evict_store(binding.palace_root)
-    database = binding.palace_root / "index" / "chunks.sqlite"
-    if database.is_file():
-        connection = sqlite3.connect(database)
-        try:
-            connection.enable_load_extension(True)
-            sqlite_vec.load(connection)
-            connection.enable_load_extension(False)
-            for entry_id in [*selected, *recorded]:
-                delete_path(
-                    conn=connection,
-                    watch_root=str(binding.mirror_root.resolve()),
-                    path_str=entry_id + ".md",
-                )
-            compact_index(conn=connection)
-        finally:
-            connection.close()
+    _retire_index(binding, [*selected, *recorded], tables=document.get("table_ids", ()))
     kept = _dispose_retained(binding, document.get("retained_entries", []), contents)
     for entry, old in pairs.items():
         kept += _dispose_retained(binding, [entry], old)

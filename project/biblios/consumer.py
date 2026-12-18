@@ -51,6 +51,7 @@ from biblios.progress import (
 from biblios.search import Page, SearchResult, _page, search
 from biblios.shelf import Shelf
 from biblios.stack import Stack, StackResult, open_stack
+from biblios.tables import TableAccess
 
 if TYPE_CHECKING:
     from castle.namespace import ExcisionInventory, OperationStatus, SnapshotView
@@ -64,7 +65,7 @@ if TYPE_CHECKING:
 T = TypeVar("T")
 
 
-class BoundShelf:
+class BoundShelf(TableAccess):
     """An admitted consumer lifetime; close never closes a borrowed handle."""
 
     def __init__(self, binding: ShelfBinding, shelf: Shelf) -> None:
@@ -436,6 +437,7 @@ class BoundShelf:
         control: CallControl = CallControl(),
         acceleration: VectorAcceleration | None = None,
         distinct: DistinctSources | None = None,
+        include_rows: bool = False,
     ) -> SearchResult:
         """Strict search. With ``acceleration`` the vector leg may be served from the
         process's exact in-memory cache (same answer); the result's ``vector_routes``
@@ -452,6 +454,7 @@ class BoundShelf:
                 control=control,
                 acceleration=acceleration,
                 distinct=distinct,
+                include_rows=include_rows,
             )
 
     def _search(
@@ -464,6 +467,7 @@ class BoundShelf:
         control: CallControl,
         acceleration: VectorAcceleration | None = None,
         distinct: DistinctSources | None = None,
+        include_rows: bool = False,
     ) -> SearchResult:
         try:
             before = self._search_identity(control)
@@ -485,6 +489,7 @@ class BoundShelf:
                     strict=True,
                     _vector_cache=cache,
                     _distinct=fenced(distinct, control),
+                    include_rows=include_rows,
                 )
             if self._search_identity(control) != before:
                 raise ConsumerError("stale-view", stage="search")
@@ -796,6 +801,7 @@ class BoundStack:
         control: CallControl = CallControl(),
         acceleration: VectorAcceleration | None = None,
         distinct: DistinctSources | None = None,
+        include_rows: bool = False,
     ) -> StackResult:
         """One union search over the members; ``acceleration`` as in
         :meth:`BoundShelf.search`, with one route per built member; ``distinct`` as there."""
@@ -812,6 +818,7 @@ class BoundStack:
                 control=control,
                 acceleration=acceleration,
                 distinct=distinct,
+                include_rows=include_rows,
             )
 
     def _search(
@@ -824,6 +831,7 @@ class BoundStack:
         control: CallControl,
         acceleration: VectorAcceleration | None = None,
         distinct: DistinctSources | None = None,
+        include_rows: bool = False,
     ) -> StackResult:
         try:
             with self._locked(control):
@@ -844,6 +852,7 @@ class BoundStack:
                     strict=True,
                     _vector_cache=cache,
                     _distinct=fenced(distinct, control),
+                    include_rows=include_rows,
                 )
             with self._locked(control):
                 if tuple(member._search_identity(control) for member in self._members) != before:

@@ -20,6 +20,20 @@ Converters receive exact bytes, declared media type, display name and explicit s
 
 Strict search returns no degraded answer after provider/storage failure. A stack includes only its supplied members and uses one Palace union rerank. Namespace, content and mirror identities are checked through completion. Cancellation and monotonic deadlines reject late results cooperatively; they do not kill arbitrary synchronous Python. Close refuses while provider work remains active, and caller-owned providers stay caller-owned.
 
+## Keep row search current
+
+Use a directory shelf or an owned writable local binding. Keep one owner and let concurrent callers share it. Save each row request with its own UUID for an exact retry. Use the row version for edits and deletions and reopen the table handle after changing the selection of searchable fields. On an expired continuation start over. A write to any row in that table can invalidate an outstanding page. Continuous writes can prevent a full scan.
+
+Use the directory shelf's ordinary reconciliation or supply an embedder to `reconcile_rows` on either client. For a busy shelf, run the optional coalescing service while accepting writes. It shares the approved local index, calls the supplied embedder and waits for active work on context exit.
+
+```python
+with bound.row_worker(embedder=embedder):
+    state = bound.wait_indexed(receipt, timeout=30)
+    progress = bound.status().tables
+```
+
+A wait can time out with a pending result. Inspect each table's oldest pending age, last failure and backoff. During discovery, `pending_exact=False` means the count is an upper bound and the age is unknown. A temporary rejection can leave work pending while the worker observes the provider's retry delay. Permit an uncertain retry only after reviewing the cost. Run a sweep to check existing coverage after damage. Stop the worker before sealing. The source distribution's `ADOPTION.md` includes the complete example, provider rules and recovery procedure.
+
 ## Reuse compatible bodies independently
 
 The caller supplies `ConsumerPipeline` with conversion, rendering, an exact embedding-input view, an explicit policy and a document embedder. Declare the matching Palace representation for an empty index before starting; old breadcrumb vectors are never relabeled. `literal_inputs` is an optional explicit view of each exact chunk body, including its heading. Converted-body reuse across filenames requires the caller's explicit `reuse_converted_body=True` policy.

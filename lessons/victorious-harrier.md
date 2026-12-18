@@ -1,0 +1,20 @@
+---
+title: Pause at the handoff after a file commit to test a competing operation
+scope: local
+proposed_surface: test
+source: kickoff
+slug: victorious-harrier
+status: candidate
+filed: '2026-12-18'
+occurrences:
+- date: '2026-12-18'
+  ref: "searchable-live-tables \u2014 an occupied row pass hid an ordinary file receipt"
+- date: '2026-12-18'
+  ref: "searchable-live-tables \u2014 a competing seal slipped between the file commit\
+    \ and the row pass"
+- date: '2026-12-18'
+  ref: "searchable-live-tables \u2014 an explicit sweep silently skipped its row pass\
+    \ on contention"
+---
+
+An ordinary pass can commit its file result before it considers pending rows. A test that covers each call alone cannot tell whether another caller can make that result disappear or skip an explicitly requested row check. Pause on both sides of the handoff. Check the original reply, the replay under the same operation ID and the outstanding work in each store. An explicit sweep must reveal a refusal even when a separate file receipt can be recovered.

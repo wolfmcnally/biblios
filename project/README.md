@@ -72,6 +72,16 @@ uv run --locked --managed-python biblios add --shelf my-shelf notes.txt notes.tx
 
 Run `reconcile` with the same explicit configuration before searching newly stored content. It uses the declared provider and reports progress to stderr; a remote provider may transmit content and incur charges. Every command accepts `--json`; download bytes become base64 in JSON, or exact bytes without it. `download --output FILE` saves a source. Move and copy take complete destination paths including the new name. A copy gets one first mirror, converted from its source, at the next reconcile; `grant PATH` gives a never-converted entry its first mirror explicitly. `reconcile --entry ENTRY_ID` brings named entries current after a mirror edit, and `reconcile --sweep` looks for edits it has not observed. Mirrors are yours to edit: reconcile re-indexes an edited mirror and never re-converts over it; replacing a file converts the new bytes and allows cleanup to erase earlier generated mirrors. Save separately edited content independently before removal. `verify` reports any mirror it cannot index.
 
+## Live tables
+
+Use `shelf.create_table` to add named tables alongside files. Applications can read an updated row immediately, then run `shelf.reconcile(settings)` or use the optional row worker to index selected text. Request `include_rows=True` in Python for mixed row and document hits. Each row has its own version. Removing a row also removes its last-linked files, including those stored elsewhere on the shelf. Keep an independent copy if you need a separate lifetime. See [Live tables](ADOPTION.md#live-tables) for the API, retry rules and provider limits.
+
+From the source distribution's project directory, run the offline example with temporary data.
+
+```sh
+uv run --locked --managed-python python examples/live_tables.py
+```
+
 ## Troubleshooting and safety
 
 **Finish pending erasure.** An interactive `update` reports queued edits on the terminal. A short command can finish before the background worker runs. Check `shelf.cleanup_status()` or run `biblios cleanup-status --shelf DIRECTORY`. On a writable local shelf use `shelf.drain_cleanup()` or `biblios drain-cleanup --shelf DIRECTORY` to finish pending work. Inspect any failure. Neither command indexes the replacement or needs a model. JSON responses keep their usual fields.

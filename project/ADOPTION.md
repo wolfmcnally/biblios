@@ -24,6 +24,81 @@ Pass composed settings to `bound.curate(request, settings=settings)` to apply `b
 
 For an interrupted ordinary namespace write, retain the actual residue and the original operation. See [Permanent removal and cleanup](#permanent-removal-and-cleanup) for a local removal and [Retain, inspect and excise](#retain-inspect-and-excise) for an explicit excision. A reader does not repair it. The owning coordinator uses Castle's public `recover_namespace` with the original namespace/store/session, then explicitly opens the recovered binding and replays the original request. Recovery is a local durability boundary, not an assertion about an external client acknowledgment.
 
+## Live tables
+
+Use a table for records that change independently. Each table occupies one ordinary shelf path. Files, folders and tables share a sibling namespace. Different folders can contain the same leaf name. The shelf's entry limits count tables once each. Rows do not consume entries. Store fixed columns of text, integer or boolean values. The column name is its stable key. Set `nullable=True` to permit `None`. Supply every column on insert. Updates patch only the keys supplied.
+
+Use one local read-write owner for concurrent clients. A directory shelf or an owned local binding can write. Existing handles respect closure and access checks. Read-only bindings still need a writer's readable checkpoint. A borrowed handle cannot manage table changes. Do not edit the underlying databases or sync an open shelf. Keep provider configuration stable and use the ordinary local Palace text representation. A custom embedding-input representation requires a separate shelf for searchable tables.
+
+### Read and edit a row
+
+The following example assumes an open shelf called `shelf`. Keep a new UUID and the exact original arguments for each operation before attempting it. Supply the same pair when recovering a lost response.
+
+```python
+from uuid import uuid4
+
+from biblios import Column, Eq
+
+create_id = str(uuid4())
+messages = shelf.create_table(
+    "messages",
+    columns=(Column("from"), Column("body"), Column("priority", "integer")),
+    searchable=("from", "body"),
+    operation_id=create_id,
+)
+insert_id = str(uuid4())
+added = messages.insert(
+    {"from": "Pat", "body": "Ferry at six", "priority": 1},
+    operation_id=insert_id,
+)
+page = messages.select(where=Eq("from", "Pat"), limit=10)
+edit_id = str(uuid4())
+edited = messages.update(
+    added.row_id, {"body": "Ferry at seven"},
+    if_version=added.version, operation_id=edit_id,
+)
+current = messages.get(edited.row_id, if_version=edited.version)
+```
+
+Open a table by path with `shelf.table("messages")` or by identity with `shelf.table_by_id(table_id)`. A handle follows rename and move. Copying gives the destination an independent set of current rows. Identify a particular value by shelf, table, row and version. A namespace snapshot records table membership only. It cannot restore earlier cells. Budget for current rows, file and index storage, compact receipts per write and a hashed retirement key per erased row.
+
+Page in insertion order using `after=page.after` with the original predicate until the continuation is `None`. A continuation can expire on **any write to that table**, a change of predicate or a storage cutover. Restart from the first page on `namespace-cursor-expired`. Continuous writes can prevent a complete scan. Use a settled copy when you need a stable export.
+
+For concurrent writers, use the observed row version on every update and deletion. Reread after `namespace-row-conflict`. After changing the search selection with `messages.select_columns(("body",))`, obtain a new handle to write against the new schema revision. An old handle can still replay the exact request. The existing expected shelf revision still applies to `BoundShelf.curate`. Row operations have their own sequence independent of that revision.
+
+For direct request handling use `shelf.write_row(request)` with a `RowWrite` and `shelf.row_operation(operation_id)` to retrieve a receipt by ID. Both clients use these methods. Changed reuse conflicts. After excision, an exact retry returns a redacted receipt without replaying any values. A retried table creation cannot revive a removed table.
+
+### Attach and remove files
+
+Supply `attachments=(Attachment(entry.entry_id, entry.cas_id), ...)` to insert or update. Use file entries on this shelf, for example the result of `shelf.resolve(created.entry_id)` after adding a file. An update appends links. The file supplies the media type and current path. It follows ordinary conversion and indexing independently of the row's search selection. Even unsupported media remain downloadable. Preview belongs to the application.
+
+**Linking grants permission to remove that file when the last link disappears.** Keep a separate entry for an independent document. A table copy shares external files. Copying a containing folder with its files remaps links to the copied entries. A linked file cannot be independently replaced or removed. There is no individual unlink operation.
+
+Use `messages.delete(edited.row_id, if_version=edited.version, operation_id=delete_id)` with a fresh saved UUID to permanently erase the row. Removing a table or a directory releases the links of every removed row, including files outside the directory. Use managed removal for tables. Explicit historical excision refuses a table selection. Shared entries stay until their last link goes. Independent entries and snapshots can still own the same bytes. An active reader, a pending stage or an unresolved reference can block removal. Castle treats a literal content address in retained text as a reference, even in a quotation or a case-insensitive table name. Resolve the reference before retrying. On interruption, keep the whole shelf, reopen as its owner, check cleanup status and retry the original request. Do not interpret a refused or incomplete release as success.
+
+### Index and search selected text
+
+Only explicitly selected text columns contribute to the row projection. The indexer renders nonblank values with their labels in schema order. It displays any NUL character as `␀` in search text. Direct reads preserve the original value. A short row occupies one chunk. An oversized one produces numbered parts. Palace prefixes the embedding input with a logical path containing the table ID and a hash of the row ID. Different table copies therefore require independent embeddings. Excluded fields stay readable at the source. Selection controls provider inputs for the row, and provides no access control for the shelf or its attachments.
+
+Run `shelf.reconcile(settings)` on a directory shelf to index files and drain pending rows. Each drain takes on at most the initial backlog, so concurrent writes can leave more for the next pass. An active resident worker handles its own queue. For an explicit whole-shelf sweep, stop it and let any active row pass finish. If another pass intervenes the sweep reports the refusal. A file pass may already have committed. Replay its operation ID to retrieve the file receipt, then run `reconcile_rows(embedder=embedder, sweep=True)` to recheck rows. The ordinary result, including `yielded` and provider counts, describes the file pass. A replay, named file pass, yield or provider throttle does not start another row pass. A `should_yield` request during row work stops admission before the next row. During ordinary reconciliation a busy row worker or a refused row pass leaves the completed file result intact. Check table progress for unresolved work. A storage failure requiring recovery still raises. For explicit control on either client, call `shelf.reconcile_rows(embedder=embedder, limit=64)`. The batch reports the number processed, returned provider calls and per-table status. Keep the embedder alive for the call. A provider may send selected text off the machine and incur charges.
+
+For a resident service, use the following context with a caller-owned embedder. Leaving the context signals cancellation and waits for in-flight work. Stop the service before closing or sealing the shelf.
+
+```python
+with shelf.row_worker(embedder=embedder) as worker:
+    state = shelf.wait_indexed(edited, timeout=30)
+    if state.outcome == "indexed":
+        results = shelf.search(
+            "ferry", include_rows=True, embedder=embedder, reranker=reranker
+        )
+```
+
+Search defaults to files. Opt in on a shelf or stack for a single ranked sequence of `Hit` and `RowHit` values. A row hit reports its current table path, row ID, version, one-based part, number of parts, text and scores. Recheck the version on read. Grouping distinct file sources is unavailable in mixed mode. A withheld row reports its table identity and incomplete coverage. A pending edit can suppress the old hit before a new one is ready.
+
+Inspect `shelf.index_status()` or `bound.status()`. On a shelf with live tables, `tables` reports pending counts, age in seconds, indexed-through sequences, worker state, failures, uncertain outcomes and remaining backoff. File counters and file-only searches exclude row lag. An initial copy, a selection change or interrupted work can leave some changes undiscovered. While `pending_exact` is false, `pending` is an upper bound because repeated edits can coalesce. The oldest age is unavailable during that interval. A pending cleanup count can include a discovery pass to check for missed work. An equal shelf revision alone cannot prove row coverage. Waiting never starts work. A temporary provider throttle leaves the receipt pending with a reason until work resumes. A receipt can report `indexed`, `retired`, `superseded`, `failed` with a reason, or `pending` at timeout. Indexing makes the row eligible for retrieval without promising rank. A healthy worker aims for visibility in 5–30 seconds. This is a target, with no guarantee.
+
+Respect `retry_after`. If delivery is uncertain, inspect the cause and cost before explicitly allowing a retry with `reconcile_rows(embedder=embedder, retry_uncertain=True)`. A sweep with `sweep=True` rechecks all row paths and can incur provider charges for repairs. A bound client that lost its store must also recover its file index. After a correction or withdrawal, use cleanup status to follow physical disposal separately. A completed call to a provider cannot be recalled.
+
 ## Supply conversion and model providers
 
 `ConversionRequest` passes exact original bytes, declared media type and an explicit operation scratch directory to the injected converter; it carries no name, because Castle's namespace is the only authority for names and paths and a mirror carries neither. It returns a typed converted or unconverted `ConversionResult` with converter/version provenance. `ConversionConfigurationError` reports a fixed safe configuration refusal; unsupported, document-failed and deferred document outcomes remain distinct. Original downloads are unaffected. Biblios never implicitly starts a converter, OCR engine or model service in this lane.

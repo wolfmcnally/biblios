@@ -2592,7 +2592,7 @@ class _Run:
             # checked, so an invalid answer counts whichever slice failed first.
             self._discard(1, len(batch))
             try:
-                self._checked(batch, returned)
+                checked_vectors(self.identity, batch, returned)
             except ConsumerError as error:
                 job.failures.append((index, error))
             self._settle(job)
@@ -4275,29 +4275,7 @@ class _Run:
     ) -> list[list[float]]:
         """One provider answer, reported and checked."""
         self._progress(entry.entry_id, "indexing", start + len(batch), total)
-        return self._checked(batch, returned)
-
-    def _checked(self, batch: Sequence[str], returned) -> list[list[float]]:
-        """One finite vector of the store's width per input, each storable as float32.
-
-        Any answer of another shape (not a sequence, a scalar where a vector belongs, a
-        component that is not a number) is ``embedding-result-invalid``, never an
-        exception that escapes the call."""
-        try:
-            if len(returned) != len(batch):
-                raise ValueError("answer count")
-            vectors = []
-            for vector in returned:
-                values = list(vector)
-                if len(values) != self.identity.dim or not all(map(math.isfinite, values)):
-                    raise ValueError("vector")
-                struct.pack(f"<{len(values)}f", *values)
-                vectors.append(values)
-        except Exception as error:
-            raise ConsumerError(
-                "embedding-result-invalid", stage="embedding", effect="uncertain"
-            ) from error
-        return vectors
+        return checked_vectors(self.identity, batch, returned)
 
     # -- the stage -----------------------------------------------------------------------
 
@@ -5095,6 +5073,31 @@ class _Run:
         """Maintain the per-state counters and the served-view accumulator in the same
         transaction that changes an entry's served identity."""
         account(self.derived, old, new)
+
+
+def checked_vectors(
+    identity: EmbeddingIdentity, batch: Sequence[str], returned
+) -> list[list[float]]:
+    """One finite vector of the store's width per input, each storable as float32.
+
+    Any answer of another shape (not a sequence, a scalar where a vector belongs, a
+    component that is not a number) is ``embedding-result-invalid``, never an
+    exception that escapes the call."""
+    try:
+        if len(returned) != len(batch):
+            raise ValueError("answer count")
+        vectors = []
+        for vector in returned:
+            values = list(vector)
+            if len(values) != identity.dim or not all(map(math.isfinite, values)):
+                raise ValueError("vector")
+            struct.pack(f"<{len(values)}f", *values)
+            vectors.append(values)
+    except Exception as error:
+        raise ConsumerError(
+            "embedding-result-invalid", stage="embedding", effect="uncertain"
+        ) from error
+    return vectors
 
 
 def _raised(error: Exception) -> Exception:

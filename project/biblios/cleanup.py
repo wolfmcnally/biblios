@@ -9,9 +9,11 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import sqlite3
 import threading
 import time
+import unicodedata
 import uuid
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
@@ -19,6 +21,7 @@ from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
+from castle import tables as source
 from castle.namespace import (
     MutationRequest,
     MutationResult,
@@ -93,6 +96,12 @@ def ledger(
                 yield db
     except sqlite3.Error as error:
         raise _recovery() from error
+
+
+def has_tables(db: sqlite3.Connection) -> bool:
+    return bool(
+        db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='row_state'").fetchone()
+    )
 
 
 def _state(db: sqlite3.Connection, shelf_id: str) -> tuple[str, str, dict | None]:
@@ -323,6 +332,11 @@ def status(shelf: Shelf) -> CleanupStatus:
             failure = db.execute("SELECT failure FROM owner").fetchone()[0]
             pending = db.execute("SELECT count(*) FROM edits").fetchone()[0]
             retained = db.execute("SELECT count(DISTINCT content) FROM retained").fetchone()[0]
+            if shelf._table_store:
+                from biblios import row_index
+
+                pending += db.execute("SELECT count(*) FROM row_erase").fetchone()[0]
+                pending += row_index.cleanup_count(shelf, db)
         if pending:
             failure = failure or _custody(shelf)
         return CleanupStatus(pending, retained, failure, intent is not None)
@@ -469,6 +483,11 @@ def _protected(
                 owners = (selected & files.keys()) | {
                     entry for entry, content in grants if content == dep.cas_id
                 }
+                # A hypothetical file selection must cover its links. Tables
+                # have no content address and cannot own historical file bytes.
+                owners.update(
+                    item.entry.entry_id for item in found.entries if item.entry.kind == "table"
+                )
                 proposal = propose_cleanup(
                     shelf._handle,
                     str(uuid.uuid4()),
@@ -617,10 +636,122 @@ def _targets(shelf: Shelf, found, request: MutationRequest) -> tuple[set[str], s
         raise ConsumerError("namespace-directory-not-empty", stage="curation")
     if any(not i.live and i.entry.parent_id in selected for i in found.entries):
         raise ConsumerError("historical-members-retained", stage="history")
+    if shelf._table_store:
+        tables = tuple(key for key in selected if live[key].kind == "table")
+        if tables:
+            selected.update(source.linked_files(shelf._handle, tables))
     return selected, None
 
 
-def _batch(shelf: Shelf, request: MutationRequest | None) -> MutationResult | None:
+def _release_candidates(shelf: Shelf, row: source.Row) -> tuple[set[str], set[str]]:
+    """Resolve last links and literal references while the row still exists.
+
+    Castle refuses selected content addresses anywhere in its retained
+    image, including folded entry names and literal strings. The preview
+    has to omit the whole owning table to release a linked file. Check
+    the omitted survivors here, leaving the rest to Castle. A quoted hash
+    can veto deletion even when it names no link. Missing a literal would
+    instead strand disposal after the irreversible row commit. Only live
+    links determine ownership. The preview never authorizes an erasure.
+    """
+    selected = {link.entry_id for link in row.attachments}
+    if not selected:
+        return set(), set()
+    selected.intersection_update(source.linked_files(shelf._handle, (row.table_id,)))
+    quoted = set()
+
+    def inspect(value) -> None:
+        quoted.update(re.findall(r"sha256:[a-f0-9]{64}", json.dumps(value, ensure_ascii=False)))
+
+    entry = shelf._entry(row.table_id)
+    inspect(asdict(entry))
+    inspect(unicodedata.normalize("NFC", entry.name.casefold()))
+    inspect(asdict(source.get_table(shelf._handle, row.table_id)))
+    after = None
+    while selected:
+        page = source.select(shelf._handle, row.table_id, after=after, limit=_BATCH)
+        for other in page.rows:
+            if other.row_id != row.row_id:
+                selected.difference_update(link.entry_id for link in other.attachments)
+                inspect(other.values)
+        after = page.after
+        if after is None:
+            break
+    return selected, quoted
+
+
+def _erasure(shelf: Shelf):
+    if shelf._table_store:
+        with ledger(shelf.root) as db:
+            return db.execute("SELECT operation,tid,key,token FROM row_erase").fetchone()
+    return None
+
+
+def _finish_erasure(shelf: Shelf, intent) -> None:
+    """The source receipt and release list, never the preview, grant disposal."""
+    from biblios import history, row_index
+
+    op, tid, key, token = intent
+    receipt = source.row_operation(shelf._handle, op)
+    if receipt is not None:
+        if not receipt.redacted:
+            raise _recovery()
+        files = set(source.released_files(shelf._handle, op))
+        if files:
+            _batch(shelf, None, files=files, token=token)
+            if source.released_files(shelf._handle, op):
+                raise _recovery()
+        history._retire_index(shelf.local_binding(), [], rows=[row_index.path(tid, key)])
+        (shelf.palace_store / "consumer-readable.json").unlink(missing_ok=True)
+    with ledger(shelf.root, write=True) as db:
+        if receipt is not None:
+            db.execute("DELETE FROM row_state WHERE tid=? AND key=?", (tid, key))
+        db.execute("DELETE FROM row_erase WHERE operation=?", (op,))
+
+
+def erase_row(shelf: Shelf, request: source.RowWrite) -> source.RowReceipt:
+    """Called only for a fresh operation under the source mutex."""
+    with writer(shelf.root):
+        _local(shelf, exclusive=True)
+        if _erasure(shelf):
+            raise ConsumerError("cleanup-pending", stage="history")
+        row = source.get_row(
+            shelf._handle, request.table_id, request.row_id, if_version=request.if_version
+        )
+        files, quoted = _release_candidates(shelf, row)
+        token = str(uuid.uuid4())
+        if files:
+            _batch(shelf, None, files=files, token=token, preview=(row.table_id, quoted))
+        intent = (request.operation_id, row.table_id, source.row_key(row.row_id), token)
+        with ledger(shelf.root, write=True) as db:
+            db.execute("INSERT INTO row_erase VALUES(?,?,?,?)", intent)
+        try:
+            result = source.write(shelf._handle, request)
+            _finish_erasure(shelf, intent)
+            return result
+        except BaseException as error:
+            if (
+                isinstance(error, NamespaceError)
+                and error.effect == "none"
+                and not shelf._handle.closed
+            ):
+                if source.row_operation(shelf._handle, request.operation_id) is None:
+                    _finish_erasure(shelf, intent)
+                    raise
+            shelf.close()
+            if not isinstance(error, Exception):
+                raise
+            raise _recovery() from error
+
+
+def _batch(
+    shelf: Shelf,
+    request: MutationRequest | None,
+    *,
+    files: set[str] | None = None,
+    token: str | None = None,
+    preview: tuple[str, set[str]] | None = None,
+) -> MutationResult | None:
     """One whole-store decision. A deletion also settles queued edits of its members."""
     from biblios import history
 
@@ -628,11 +759,13 @@ def _batch(shelf: Shelf, request: MutationRequest | None) -> MutationResult | No
     if request and request.expected_revision != shelf.revision:
         raise ConsumerError("namespace-revision-conflict", stage="curation")
     found = shelf._read("inventory-excision", {})
-    selected, drop = _targets(shelf, found, request) if request else (set(), None)
+    selected, drop = _targets(shelf, found, request) if request else (files or set(), None)
+    if files and not files <= {item.entry.entry_id for item in found.entries if item.live}:
+        raise _recovery()
     grants, finished, _ = _grants(
-        shelf, found, selected, limit=-1 if request else _BATCH, drop=drop
+        shelf, found, selected, limit=-1 if request or files else _BATCH, drop=drop
     )
-    if request is None and not finished:
+    if not files and request is None and not finished:
         return None
     protected, _ = _protected(shelf, found, grants, selected, drop)
     available = set(found.content_ids)
@@ -642,8 +775,9 @@ def _batch(shelf: Shelf, request: MutationRequest | None) -> MutationResult | No
             pairs.setdefault(entry, set()).add(content)
     obsolete = {content for _, content in grants if content in available} - protected
 
-    token = request.operation_id if request else str(uuid.uuid4())
-    actions, manifests = _snapshots(found, selected, drop)
+    token = request.operation_id if request else token or str(uuid.uuid4())
+    proposed_entries = selected | {preview[0]} if preview else selected
+    actions, manifests = _snapshots(found, proposed_entries, drop)
     obsolete.update(manifests)
     proposed = None
     if selected or obsolete:
@@ -651,17 +785,19 @@ def _batch(shelf: Shelf, request: MutationRequest | None) -> MutationResult | No
             shelf._handle,
             token,
             exclusive=True,
-            entry_ids=tuple(sorted(selected)),
+            entry_ids=tuple(sorted(proposed_entries)),
             replaced_content_ids=tuple(sorted(obsolete)),
             snapshot_actions=actions,
         )
         if proposal.conflicting_content_ids:
             raise ConsumerError("namespace-dependency-conflict", stage="history")
         proposed = proposal.request
-    if request and not proposed:
+    if (request or files) and not proposed:
         raise ConsumerError("cleanup-selection-unavailable", stage="history")
     selection = proposed.args["selection"] if proposed else {}
-    if set(selection.get("entry_ids", ())) != selected or selection.get("metadata_entry_ids"):
+    if set(selection.get("entry_ids", ())) != proposed_entries or selection.get(
+        "metadata_entry_ids"
+    ):
         raise ConsumerError("historical-members-retained", stage="history")
     contents = selection.get("content_ids", [])
     binding = shelf.local_binding()
@@ -695,6 +831,10 @@ def _batch(shelf: Shelf, request: MutationRequest | None) -> MutationResult | No
             kept, _ = _protected(shelf, found, pending, selected, drop)
             if kept or orphaned - {content for _, content in pending}:
                 raise ConsumerError("historical-members-retained", stage="history")
+    if preview:
+        if preview[1].intersection(contents):
+            raise ConsumerError("namespace-dependency-conflict", stage="history")
+        return None
     issued = None
     if request:
         issued = MutationResult(
@@ -719,6 +859,11 @@ def _batch(shelf: Shelf, request: MutationRequest | None) -> MutationResult | No
         "revision": shelf.revision,
         "cutover": proposed is not None,
         "entry_ids": sorted(selected),
+        "table_ids": sorted(
+            item.entry.entry_id
+            for item in found.entries
+            if item.entry.kind == "table" and item.entry.entry_id in selected
+        ),
         "content_ids": contents,
         "retained_entries": sorted(set(recorded) | set(pairs)),
         "pairs": {key: sorted(value) for key, value in pairs.items()},
@@ -818,6 +963,9 @@ def _complete(shelf: Shelf, doc: dict) -> None:
     with ledger(shelf.root, write=True) as db:
         if _state(db, shelf.shelf_id)[2] != doc:
             raise _recovery()
+        for tid in doc.get("table_ids", ()):
+            db.execute("DELETE FROM row_state WHERE tid=?", (tid,))
+            db.execute("DELETE FROM row_cursor WHERE tid=?", (tid,))
         db.executemany("DELETE FROM edits WHERE operation=?", ((v,) for v in doc["finished"]))
         db.executemany("DELETE FROM edits WHERE content=?", ((v,) for v in doc["content_ids"]))
         db.execute("DELETE FROM retained")
@@ -862,7 +1010,9 @@ def recover(root: Path, manifest: ShelfManifest) -> None:
 
     if manifest.schema != MANAGED_SCHEMA:
         return
-    with ledger(root) as db:
+    # SQLite needs a writable connection to roll back an interrupted ledger
+    # transaction before the first read. A sealed reader must never do so.
+    with ledger(root, write=manifest.mode == "dynamic") as db:
         namespace, leaf, doc = _state(db, manifest.shelf_id)
     if not doc:
         return
@@ -930,10 +1080,25 @@ def recover(root: Path, manifest: ShelfManifest) -> None:
             _complete(shelf, doc)
 
 
+def _pending_files(shelf: Shelf) -> bool:
+    with ledger(shelf.root) as db:
+        return bool(db.execute("SELECT 1 FROM edits LIMIT 1").fetchone())
+
+
 def _attempt(shelf: Shelf) -> None:
     try:
         with writer(shelf.root):
-            _batch(shelf, None)
+            if intent := _erasure(shelf):
+                _local(shelf, exclusive=True)
+                _finish_erasure(shelf, intent)
+            if shelf._table_store:
+                from biblios import row_index
+
+                row_index.prune(shelf, _BATCH)
+                with ledger(shelf.root, write=True) as db:
+                    db.execute("UPDATE owner SET failure=NULL")
+            if not shelf._table_store or _pending_files(shelf):
+                _batch(shelf, None)
     except Exception as error:
         code = (
             error.code if isinstance(error, (ConsumerError, NamespaceError)) else "cleanup-failed"
@@ -995,7 +1160,7 @@ def resume(shelf: Shelf) -> None:
 
         validate_disposition(shelf.palace_store, shelf._cas.epoch_id)
     if shelf.manifest.schema == MANAGED_SCHEMA:
-        with ledger(shelf.root) as db:
+        with ledger(shelf.root, write=not shelf.sealed and _custody(shelf) is None) as db:
             namespace, path, intent = _state(db, shelf.shelf_id)
             if (
                 namespace != shelf._namespace_id
@@ -1003,6 +1168,24 @@ def resume(shelf: Shelf) -> None:
                 or path != str(shelf.castle_root.resolve().relative_to(shelf.root))
             ):
                 raise _recovery()
+            shelf._table_store = has_tables(db)
+        if intent := _erasure(shelf):
+            try:
+                with writer(shelf.root):
+                    _local(shelf, exclusive=True)
+                    _finish_erasure(shelf, intent)
+            except (ConsumerError, NamespaceError) as error:
+                # A known conflict after commit leaves a visible unresolved
+                # release. Only an owned writer can repair it and retry the drain.
+                if (
+                    error.effect != "none"
+                    or _custody(shelf)
+                    or shelf._closed
+                    or not source.released_files(shelf._handle, intent[0])
+                ):
+                    raise
+                with ledger(shelf.root, write=True) as db:
+                    db.execute("UPDATE owner SET failure=?", (error.code,))
         if status(shelf).pending:
             wake(shelf)
 

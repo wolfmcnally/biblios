@@ -1,0 +1,11 @@
+{
+  "claim": "folded:7a6b69b14e0c86e10c8cffbfa77b78c9bbe6fe1eee2bab63fe3211c16af915ed",
+  "from": "not-started",
+  "id": "dfb0ad8fc98f4561931d8affa1ddcc15",
+  "owner": "stable-maintainer",
+  "phase": "searchable-live-tables",
+  "previous": "3d7972429193456686931f0ddbd66cca",
+  "reason": "The operator assigned this work and the coordinator confirmed the exclusive implementation window.",
+  "state": "in-progress",
+  "writer": "stable-maintainer"
+}

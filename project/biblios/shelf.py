@@ -25,6 +25,7 @@ import threading
 import unicodedata
 import uuid
 from collections.abc import Callable, Iterator, Sequence
+from contextlib import ExitStack
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -67,6 +68,7 @@ from biblios.errors import (
     SealedShelfError,
 )
 from biblios.progress import write_watermark
+from biblios.tables import TableAccess
 
 if TYPE_CHECKING:
     from biblios.binding import ShelfBinding
@@ -213,7 +215,7 @@ def _split(path: str) -> list[str]:
     return [unicodedata.normalize("NFC", part) for part in components]
 
 
-class Shelf:
+class Shelf(TableAccess):
     """An open shelf. Use as a context manager; every method is one library call."""
 
     def __init__(
@@ -234,6 +236,13 @@ class Shelf:
         self._mutex = handle.mutex  # Stable even when a cutover installs a new handle.
         self._cleanup_timer: threading.Timer | None = None
         self._searches = 0
+        self._table_store = False
+        self._table_catalog: tuple[str, int, set[str]] | None = None
+        self._row_worker = None
+        self._row_lock = threading.Lock()
+        self._row_flight: tuple[str, str] | None = None
+        self._row_turn: str | None = None
+        self._row_failure: str | None = None
         # Held by a running reconcile step for its whole run and by a seal for its whole
         # transition, so neither can start while the other is writing derived state.
         self._step_lock = threading.Lock()
@@ -285,6 +294,8 @@ class Shelf:
 
     def close(self) -> None:
         with self._mutex:
+            if self._row_worker:
+                self._row_worker.stop()
             if self._cleanup_timer is not None:
                 self._cleanup_timer.cancel()
                 self._cleanup_timer = None
@@ -907,6 +918,7 @@ class Shelf:
         from palace.index.embedder_config import resolve_embedder
 
         from biblios.consumer import BoundShelf
+        from biblios.control import CallControl, ConsumerError
         from biblios.core import BringCurrentRequest, bring_current
         from biblios.errors import BibliosError
         from biblios.pipeline import ConsumerPipeline
@@ -915,13 +927,23 @@ class Shelf:
         if self.sealed:
             raise SealedShelfError("a sealed shelf is read-only; unseal it before reconciling")
         require_identity(self)
-        owned = embedder is None
-        if embedder is None:
-            embedder, _ = resolve_embedder(self.palace_store, purpose="document")
-        if not self._step_lock.acquire(blocking=False):
-            raise BibliosError(f"a reconcile step is already running on shelf {self.shelf_id}")
-        try:
+        with ExitStack() as step:
+            if embedder is None:
+                embedder, _ = resolve_embedder(self.palace_store, purpose="document")
+                step.callback(embedder.close)
+            if not self._step_lock.acquire(blocking=False):
+                raise BibliosError(f"a reconcile step is already running on shelf {self.shelf_id}")
+            # Keep seal admission closed through the transition to row work.
+            # This lock never excludes readers, row writes or a separate worker.
+            step.callback(self._step_lock.release)
             self._refuse_if_sealed()
+            if (
+                sweep
+                and entry_ids is None
+                and self._table_store
+                and (self._row_worker is not None or self._row_lock.locked())
+            ):
+                raise ConsumerError("row-worker-busy", stage="index")
             embedder.probe()
             pipeline = ConsumerPipeline(
                 converter=drawbridge_converter(settings),
@@ -936,16 +958,43 @@ class Shelf:
                 None if entry_ids is None else tuple(entry_ids),
                 sweep=sweep,
             )
-            return bring_current(
+            result = bring_current(
                 BoundShelf(self.local_binding(), self),
                 request,
                 pipeline=pipeline,
                 should_yield=should_yield,
             )
-        finally:
-            self._step_lock.release()
-            if owned:
-                embedder.close()
+            if (
+                self._table_store
+                and (self._row_worker is None or sweep)
+                and entry_ids is None
+                and not result.replayed
+                and not result.yielded
+                and not result.throttled
+            ):
+                from biblios import row_index
+
+                try:
+                    row_index.reconcile(
+                        self,
+                        embedder,
+                        limit=64,
+                        retry_uncertain=False,
+                        sweep=sweep,
+                        control=CallControl(),
+                        drain=True,
+                        should_yield=should_yield,
+                    )
+                except ConsumerError as error:
+                    # Concurrent work can start after admission. A requested
+                    # sweep must never silently omit its row checks.
+                    if sweep:
+                        raise
+                    # Keep the file receipt for ordinary row refusals, but
+                    # surface every failure that needs recovery.
+                    if error.effect != "none":
+                        raise
+            return result
 
     def verify(self) -> VerifyReport:
         from biblios.verify import verify_shelf
@@ -961,6 +1010,7 @@ class Shelf:
         reranker: Reranker | None = None,
         rerank: bool = True,
         strict: bool = False,
+        include_rows: bool = False,
     ) -> SearchResult:
         from biblios.search import search
 
@@ -972,6 +1022,7 @@ class Shelf:
             reranker=reranker,
             rerank=rerank,
             strict=strict,
+            include_rows=include_rows,
         )
 
     def read(self, entry_id: str, *, page: int | None = None) -> Page:

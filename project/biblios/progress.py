@@ -15,7 +15,7 @@ import os
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -24,6 +24,7 @@ from palace.index.schema import read_identity
 from biblios.errors import BibliosError
 
 if TYPE_CHECKING:
+    from biblios.row_index import TableProgress
     from biblios.shelf import Shelf
 
 WATERMARK_SCHEMA = "biblios.watermark/1"
@@ -73,6 +74,24 @@ class IndexStatus:
     # ``files`` and ``pending`` are None when unknown. ``lagging`` is true while the
     # watermark is behind, work remains queued, the store was lost or diagnosis found
     # an entry pending.
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class TableIndexStatus(IndexStatus):
+    """File counters plus the independent progress of each live table."""
+
+    tables: tuple[TableProgress, ...]
+
+
+def _with_rows(shelf: Shelf, status: IndexStatus) -> IndexStatus:
+    from biblios import row_index
+
+    tables = row_index.progress(shelf)
+    if not tables:
+        return status
+    values = {item.name: getattr(status, item.name) for item in fields(status)}
+    values["lagging"] = status.lagging or any(t.pending for t in tables)
+    return TableIndexStatus(**values, tables=tables)
 
 
 def watermark_path(shelf: Shelf) -> Path:
@@ -150,7 +169,11 @@ def _file_rows(shelf: Shelf) -> list[tuple[str, str, str]]:
 
 def indexed_files(shelf: Shelf) -> dict[str, str]:
     """Palace's own per-file hashes for the shelf's one mirror root: ``{entry_id: sha256}``."""
-    return {Path(path).stem: file_hash for path, _, file_hash in _file_rows(shelf)}
+    return {
+        Path(path).stem: file_hash
+        for path, _, file_hash in _file_rows(shelf)
+        if not path.startswith("rows/")
+    }
 
 
 def _accepted(shelf: Shelf) -> dict[str, tuple[str, str]]:
@@ -240,8 +263,8 @@ def recorded_root(shelf: Shelf) -> str | None:
     return rows[0][1] if rows else None
 
 
-def index_status(shelf: Shelf) -> IndexStatus:
-    """The maintained counters: O(1), no namespace or mirror enumeration.
+def index_status(shelf: Shelf, *, include_rows: bool = True) -> IndexStatus:
+    """File counters take constant work. Row progress is separate for each table.
 
     How many live entries were never recorded needs Castle's live-file count, which is
     not yet adopted, so ``files`` and ``pending`` are None (unknown), never zero.
@@ -273,7 +296,7 @@ def index_status(shelf: Shelf) -> IndexStatus:
     # Accepted state without a built index serves nothing: it lags until a sweep
     # re-presents the accepted mirrors.
     lost = not built and counts["accepted"] > 0
-    return IndexStatus(
+    status = IndexStatus(
         shelf_id=shelf.shelf_id,
         revision=revision,
         searchable_revision=searchable_revision,
@@ -286,6 +309,7 @@ def index_status(shelf: Shelf) -> IndexStatus:
         entries=(),
         isolated=counts["isolated"],
     )
+    return _with_rows(shelf, status) if include_rows else status
 
 
 def diagnose(shelf: Shelf) -> tuple[IndexStatus, dict[str, str], dict[str, str]]:
@@ -371,7 +395,7 @@ def diagnose(shelf: Shelf) -> tuple[IndexStatus, dict[str, str], dict[str, str]]
         entries=tuple(rows),
         isolated=isolated,
     )
-    return status, expected, withheld
+    return _with_rows(shelf, status), expected, withheld
 
 
 @dataclass(frozen=True, slots=True)

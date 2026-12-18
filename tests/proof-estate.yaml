@@ -2574,3 +2574,38 @@ families:
   - project/pyproject.toml
   - project/uv.lock
   tier: changed
+- admission: Ten bounded local scenarios cover current identity, release safety, disclosure,
+    interrupted work and portability. Each uses synthetic data, at most two shelves
+    and offline providers.
+  contract: Directory and bound callers share conditional row operations and retry
+    outcomes. Erasure releases the last links. Only current selected values reach
+    providers and mixed search. Recover work without duplicate dispatch and authenticate
+    transferred source data.
+  covers:
+  - project/biblios/**
+  - project/tests/test_tables.py
+  - project/tests/consumer_fixtures.py
+  - project/tests/support.py
+  - project/pyproject.toml
+  - project/uv.lock
+  flake_rate: 0
+  id: searchable-live-tables
+  kind: pytest
+  nearest_overlap: File cleanup covers ordinary entries. Stack and checkpoint tests
+    protect file stages. None distinguish a row version or a search selection from
+    the namespace revision or a superseded row from a live neighbor.
+  oracle: Compare copied and competing versions, direct provider inputs and retry
+    fences, keyed reads, raw managed bytes, interrupted writes, reopened progress
+    and withheld results. Alter an unsearched field in a disposable sealed copy.
+  replacement_lineage: []
+  risk_class: product-contract
+  selectors:
+  - project/tests/test_tables.py
+  source_paths:
+  - project/biblios/**
+  - project/tests/test_tables.py
+  - project/tests/consumer_fixtures.py
+  - project/tests/support.py
+  - project/pyproject.toml
+  - project/uv.lock
+  tier: changed
