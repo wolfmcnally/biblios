@@ -2,7 +2,7 @@
 
 When a message changes, search should stop quoting the old wording. The other messages and their attachments should still be easy to find.
 
-Biblios keeps files, live tables and a search index together in a directory called a **shelf**. Edit a row and read the correction immediately. Search hides the old text while it indexes the new version. Search several shelves together as a **stack**, or seal one for read-only use on another machine. Use the Python library to edit and search rows. The 25-command CLI supports files, cleanup, verification and sealing. See the [adoption guide](ADOPTION.md) for the API and recovery procedures. Applications protect their own files and control access. MCP is not included.
+Biblios keeps files, live tables and a search index together in a directory called a **shelf**. Edit a row and read the correction immediately. Search hides the old text while it indexes the new version. Search several shelves together as a **stack**, or seal one for read-only use on another machine. Terminal search includes files and indexed rows. Use the Python library to edit rows. See the [adoption guide](ADOPTION.md) for the API and recovery procedures. Applications protect their own files and control access. MCP is not included.
 
 **Biblios 1.0.0 removes data permanently on every supported shelf.** It erases the selected entry and its history, including edited mirrors and index records. It deletes stored bytes once no independent owner needs them. Replacing a file hides the old version immediately and queues erasure in batches. Upgrade all readers and save anything you need independently before using these operations. See [updating](RELEASE.md#update-and-uninstall) before adopting this change from 0.7.3.
 
@@ -22,10 +22,10 @@ uv run --locked --managed-python python -c "import biblios; print(biblios.__vers
 
 The source package and wheel require the published v1.0.0 tags of Castle, Conric, Drawbridge and Palace. The source lockfile records the exact commits and the third-party versions. Use the locked source installation above to reproduce that set. A wheel installation resolves compatible third-party versions at install time. Installation needs access to GitHub and the Python package index. No private account configuration or AI coding harness is required.
 
-For the [1.0.0 wheel](https://github.com/wolfmcnally/biblios/releases/tag/v1.0.0), download `biblios-1.0.0-py3-none-any.whl` and `SHA256SUMS` into a new directory. Compare the following result with the wheel’s line in `SHA256SUMS`. Install only if they match.
+For the [1.0.1 wheel](https://github.com/wolfmcnally/biblios/releases/tag/v1.0.1), download `biblios-1.0.1-py3-none-any.whl` and `SHA256SUMS` into a new directory. Compare the following result with the wheel’s line in `SHA256SUMS`. Install only if they match.
 
 ```sh
-shasum -a 256 biblios-1.0.0-py3-none-any.whl
+shasum -a 256 biblios-1.0.1-py3-none-any.whl
 ```
 
 ```sh
@@ -33,7 +33,7 @@ uv venv --python 3.12 .venv
 ```
 
 ```sh
-uv pip install --python .venv/bin/python biblios-1.0.0-py3-none-any.whl
+uv pip install --python .venv/bin/python biblios-1.0.1-py3-none-any.whl
 ```
 
 After installing the wheel, use the executable in that environment.
@@ -87,6 +87,14 @@ uv run --locked --managed-python biblios add --shelf my-shelf notes.txt notes.tx
 Run `reconcile` with the same explicit configuration before searching newly stored content. It uses the declared provider and reports progress to stderr; a remote provider may transmit content and incur charges. Every command accepts `--json`; download bytes become base64 in JSON, or exact bytes without it. `download --output FILE` saves a source. Move and copy take complete destination paths including the new name. A copy gets one first mirror, converted from its source, at the next reconcile; `grant PATH` gives a never-converted entry its first mirror explicitly. `reconcile --entry ENTRY_ID` brings named entries current after a mirror edit, and `reconcile --sweep` looks for edits it has not observed. Mirrors are yours to edit: reconcile re-indexes an edited mirror and never re-converts over it; replacing a file converts the new bytes and allows cleanup to erase earlier generated mirrors. Save separately edited content independently before removal. `verify` reports any mirror it cannot index.
 
 ## Live tables
+
+Search an indexed shelf from a terminal to see files and live table rows together.
+
+```sh
+uv run --locked --managed-python biblios search --shelf my-shelf ferry
+```
+
+Use `--files-only` to exclude rows. With `--json` or output sent to a pipe or file, search returns files by default. Add `--include-rows` to include indexed rows in that output. Repeat `--shelf` to combine several shelves under the same limit.
 
 Use `shelf.create_table` to add named tables alongside files. Applications can read an updated row immediately, then run `shelf.reconcile(settings)` or use the optional row worker to index selected text. Request `include_rows=True` in Python for mixed row and document hits. Each row has its own version. Removing a row also removes its last-linked files, including those stored elsewhere on the shelf. Keep an independent copy if you need a separate lifetime. See [Live tables](ADOPTION.md#live-tables) for the API, retry rules and provider limits.
 

@@ -56,7 +56,10 @@ def _parser() -> argparse.ArgumentParser:
         "verify-seal": "Verify a sealed artifact's recorded digests",
         "seal": "Make a current shelf a portable read-only artifact",
         "unseal": "Return a sealed or incompletely sealed shelf to dynamic",
-        "search": "Search one shelf or a stack; report lagging members",
+        "search": (
+            "Search one shelf or a stack and report indexing lag. Terminal output includes "
+            "files and indexed rows. With --json or redirected output, the default is files only."
+        ),
         "resolve": "Resolve a live entry id to its current path",
         "read": "Read a mirror or one of its pages by entry id",
         "download": "Write an entry's exact source bytes",
@@ -125,6 +128,20 @@ def _parser() -> argparse.ArgumentParser:
             command.add_argument("query")
             command.add_argument("--limit", type=int, default=5)
             command.add_argument("--no-rerank", action="store_true")
+            scope = command.add_mutually_exclusive_group()
+            scope.add_argument(
+                "--files-only",
+                dest="include_rows",
+                action="store_const",
+                const=False,
+                help="Search files only, even in a terminal",
+            )
+            scope.add_argument(
+                "--include-rows",
+                action="store_const",
+                const=True,
+                help="Search files and indexed rows together, including in JSON or a pipe",
+            )
         if name in {"resolve", "read", "download"}:
             command.add_argument("entry", help="Stable entry id")
         if name == "read":
@@ -159,7 +176,12 @@ def _invoke(args: argparse.Namespace, resources: ExitStack) -> Any:
     if name == "search":
         shelves = [resources.enter_context(open_shelf(root)) for root in args.shelf]
         target = shelves[0] if len(shelves) == 1 else open_stack(shelves)
-        return target.search(args.query, limit=args.limit, rerank=not args.no_rerank)
+        include_rows = args.include_rows
+        if include_rows is None:
+            include_rows = not args.json and sys.stdout.isatty()
+        return target.search(
+            args.query, limit=args.limit, rerank=not args.no_rerank, include_rows=include_rows
+        )
     shelf = resources.enter_context(open_shelf(args.shelf))
     match name:
         case "add":

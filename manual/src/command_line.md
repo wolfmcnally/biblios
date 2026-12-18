@@ -29,16 +29,32 @@ Adding stores bytes immediately. Reconciliation performs conversion and indexing
 ```
 
 ```sh
-./bin/python -m biblios search --shelf my-shelf 'fresnel lens' --json
+./bin/python -m biblios search \
+  --shelf my-shelf 'fresnel lens'
 ```
 
-Search answers from the current index and preserves the library's lag, refusal and rerank information. Repeat `--shelf` to search a stack with one shared rerank:
+## Search files and rows
+
+In a terminal, `biblios search` ranks files and searchable live table rows together. Only current, indexed text from selected columns can appear in a row hit or go to the configured reranker. A recent edit can hide the old wording before its replacement appears. Search reports index lag and never starts indexing.
+
+Use `--files-only` to exclude rows from the search and reranking.
 
 ```sh
-./bin/python -m biblios search --shelf my-shelf --shelf papers 'fresnel lens' --limit 10 --json
+./bin/python -m biblios search \
+  --files-only --shelf my-shelf \
+  'fresnel lens'
 ```
 
-Use an `entry_id` from the result to read a mirror page or recover the original bytes. Replace `ENTRY_ID` with that value.
+With `--json` or when standard output goes to a pipe or file, search keeps the 1.0.0 file-only default. Use `--include-rows` for mixed results in scripts or pagers. Choose at most one of the two filters. Repeat `--shelf` to search a stack with one shared ranking and one overall limit.
+
+```sh
+./bin/python -m biblios search \
+  --include-rows --json \
+  --shelf my-shelf --shelf papers \
+  --limit 10 'fresnel lens'
+```
+
+A row hit identifies its shelf, table, row and version. Use the [Python library](shelves_and_stacks.md#live-tables) to read that version. For a file hit, replace `ENTRY_ID` with its `entry_id` to read a mirror page or recover the original bytes.
 
 ```sh
 ./bin/python -m biblios read --shelf my-shelf ENTRY_ID --page 1
@@ -81,7 +97,7 @@ Every command requires `--shelf DIRECTORY`. Namespace paths refer to entries ins
 | `reconcile --config FILE --config-root ROOT` | Bring mirrors and index current with progress; optional repeated `--entry ENTRY_ID` after editing a mirror, and `--sweep` to find unobserved mirror edits. |
 | `grant PATH` | Give a never-converted entry its first mirror at the next reconcile. |
 | `status` | Report index lag, revisions and maintained counts. |
-| `search QUERY [--limit N] [--no-rerank]` | Search one shelf or several repeated shelf arguments. |
+| `search QUERY [--limit N] [--no-rerank]` | Search one shelf or a stack. Use `--files-only` or `--include-rows` to set the scope explicitly. |
 | `resolve ENTRY_ID` | Find an entry's current path. |
 | `read ENTRY_ID [--page N]` | Read its mirror or a page. |
 | `download ENTRY_ID [--output FILE]` | Recover exact source bytes. |
@@ -94,7 +110,7 @@ Every command requires `--shelf DIRECTORY`. Namespace paths refer to entries ins
 
 ## Tables in a shelf
 
-`ls` and `stat` identify a table as a single entry. `status` reports progress per live table alongside the file counters. Ordinary reconciliation also indexes selected row text and can incur provider charges. CLI search stays file-only. Use the Python library to create and edit rows, attach files or search a mixture of rows and files.
+`ls` and `stat` identify a table as a single entry. `status` reports progress per live table alongside the file counters. Ordinary reconciliation also indexes selected row text and can incur provider charges. Use the Python library to create and edit rows or attach files.
 
 Removing a table or its parent permanently removes its rows and the files whose last links disappear. This can affect files in other directories. Keep separate entries for any documents you want to retain.
 

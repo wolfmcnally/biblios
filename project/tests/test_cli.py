@@ -8,6 +8,7 @@ import subprocess
 import sys
 import sysconfig
 from dataclasses import asdict
+from functools import partialmethod
 from pathlib import Path
 from unittest.mock import MagicMock, call
 
@@ -17,6 +18,7 @@ from castle.namespace import SnapshotRecord
 from biblios import (
     BibliosError,
     BringCurrentResult,
+    Column,
     Entry,
     EntryMetadata,
     EntryOutcome,
@@ -258,7 +260,6 @@ def test_search_single_stack_and_partial_open_cleanup(tmp_path, monkeypatch, cap
     monkeypatch.setattr(cli, "open_shelf", opened)
     argv = ["search", "phrase", "--shelf", "a", "--limit", "9", "--no-rerank", "--json"]
     assert cli.main(argv) == 0, "single search exit"
-    a.search.assert_called_once_with("phrase", limit=9, rerank=False)
     declared.assert_not_called()
     assert json.loads(capsys.readouterr().out) == json.loads(json.dumps(asdict(single))), (
         "single lag"
@@ -266,13 +267,46 @@ def test_search_single_stack_and_partial_open_cleanup(tmp_path, monkeypatch, cap
     opened.side_effect = [a, b]
     assert cli.main(argv + ["--shelf", "b"]) == 0, "stack search exit"
     declared.assert_called_once_with([a, b])
-    stack.search.assert_called_once_with("phrase", limit=9, rerank=False)
+    expected = [call("phrase", limit=9, rerank=False, include_rows=False)]
+    assert (a.search.call_args_list, stack.search.call_args_list) == (expected, expected), (
+        "JSON must request one file search with the specified options on either target"
+    )
     assert json.loads(capsys.readouterr().out) == json.loads(json.dumps(asdict(union))), "stack lag"
     a.reset_mock()
     opened.side_effect = [a, BibliosError("missing member")]
     assert cli.main(argv + ["--shelf", "missing"]) == 1, "partial-open error exit"
     assert "missing member" in capsys.readouterr().err, "partial-open diagnostic"
     a.__exit__.assert_called_once()
+
+
+def test_search_row_scope(tmp_path, monkeypatch, capsys):
+    """A terminal should find the row without silently changing scripted results."""
+    shelf, settings = make_shelf(tmp_path)
+    with shelf:
+        shelf.add("route.txt", b"Ferry route")
+        table = shelf.create_table("messages", columns=(Column("body"),), searchable=("body",))
+        table.insert({"body": "Ferry departure"})
+        shelf.reconcile(settings, embedder=HashEmbedder())
+    monkeypatch.setattr(Shelf, "search", partialmethod(Shelf.search, embedder=HashEmbedder()))
+    monkeypatch.setattr("socket.socket.connect", lambda *_: pytest.fail("unexpected connection"))
+
+    def paths(terminal, *flags):
+        monkeypatch.setattr(sys.stdout, "isatty", lambda: terminal)
+        status = cli.main(["search", "ferry", "--shelf", str(shelf.root), "--no-rerank", *flags])
+        output = capsys.readouterr()
+        if status:
+            return output.err
+        return {hit["path"] for hit in json.loads(output.out)["hits"]}
+
+    files = {"route.txt"}
+    mixed = files | {"messages"}
+    assert (
+        paths(True),
+        paths(True, "--files-only"),
+        paths(True, "--json"),
+        paths(False),
+        paths(False, "--json", "--include-rows"),
+    ) == (mixed, files, files, files, mixed), "unexpected terminal or machine search results"
 
 
 def test_progress_binary_and_failure_streams(tmp_path, monkeypatch, capsysbinary):

@@ -149,6 +149,26 @@
       "with": "        \"drain-obsolete\": \"Permanently reclaim unneeded versions now\","
     }
   },
+  "pytest:project/tests/test_cli.py::test_search_row_scope": {
+    "command": "./bin/test -n 0 'project/tests/test_cli.py::test_search_row_scope' -q --tb=short",
+    "defect": "In the corrected isolated test, make redirected output include rows even without a request.",
+    "expect": "unexpected terminal or machine search results",
+    "plant": {
+      "path": "project/biblios/cli.py",
+      "replace": "include_rows = not args.json and sys.stdout.isatty()",
+      "with": "include_rows = not args.json"
+    }
+  },
+  "pytest:project/tests/test_cli.py::test_search_single_stack_and_partial_open_cleanup": {
+    "command": "./bin/test -n 0 'project/tests/test_cli.py::test_search_single_stack_and_partial_open_cleanup' -q --tb=short",
+    "defect": "Request row results on the JSON path even when the user did not request them.",
+    "expect": "JSON must request one file search",
+    "plant": {
+      "path": "project/biblios/cli.py",
+      "replace": "include_rows=include_rows",
+      "with": "include_rows=True"
+    }
+  },
   "pytest:project/tests/test_concurrency.py::test_outcomes_keep_entry_order_when_a_later_entry_settles_first": {
     "defect": "Count a refused caller intent as covered by full discovery.",
     "expect": "a refused entry was counted as covered",

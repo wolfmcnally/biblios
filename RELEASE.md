@@ -1,10 +1,16 @@
-# Biblios 1.0.0 release preparation
+# Biblios 1.0.1 release preparation
 
-Biblios 1.0.0 adds live tables and optional mixed search across files and rows. **Future removals permanently erase the selected history on every supported shelf.** Close the shelf, save an independent backup and upgrade all clients before using this version. Read the [upgrade and recovery instructions](project/RELEASE.md#update-and-uninstall) before adopting it.
+Biblios 1.0.1 includes searchable live table rows alongside files in the terminal. **Future removals permanently erase the selected history on every supported shelf.** Close the shelf, save an independent backup and upgrade all clients before moving from an earlier shelf format. Read the [upgrade and recovery instructions](project/RELEASE.md#update-and-uninstall) before adopting it.
 
 ## Intended artifacts
 
-The v1.0.0 release includes `biblios-1.0.0-py3-none-any.whl`, `biblios-1.0.0.tar.gz` and `SHA256SUMS`. Both packages declare the same Git dependencies. Git and uv fetch public prerequisites. Use Python 3.12 or 3.13 on macOS or Linux. The managed checkout uses Python 3.12. Windows is unqualified. See [installation](project/README.md). The release includes no PyPI upload, hosted documentation, model weights, OCR executable, private configuration or user corpus.
+The v1.0.1 release includes `biblios-1.0.1-py3-none-any.whl`, `biblios-1.0.1.tar.gz` and `SHA256SUMS`. Both packages declare the same Git dependencies. Git and uv fetch public prerequisites. Use Python 3.12 or 3.13 on macOS or Linux. The managed checkout uses Python 3.12. Windows is unqualified. See [installation](project/README.md). The release includes no PyPI upload, hosted documentation, model weights, OCR executable, private configuration or user corpus.
+
+## Changes in 1.0.1
+
+- Run `biblios search` in a terminal to rank files and current indexed rows together on a shelf or stack. The configured reranker can receive selected row text. Use `--files-only` to exclude rows.
+- JSON requested with `--json` and output sent to pipes or files still default to file hits. Use `--include-rows` for mixed results. Python search still defaults to `include_rows=False`.
+- The shelf format, indexing rules and [dependency releases](#dependency-releases) are unchanged. No reindex or migration is needed from 1.0.0.
 
 ## Changes in 1.0.0
 

@@ -19,7 +19,7 @@ Look for the correction from six to seven. Search returns the correction and a s
 ## Choose an interface
 
 - Use the [Python library](shelves_and_stacks.md#live-tables) to create tables, attach files, change a row or search rows and documents together.
-- Use the [command-line tool](command_line.md) to manage files, inspect indexing progress, finish cleanup and verify a sealed shelf. Its searches return files only.
+- Use the [command-line tool](command_line.md) to manage files, inspect indexing progress, finish cleanup and verify a sealed shelf. [Terminal search](command_line.md#search-files-and-rows) includes both files and indexed rows. Use `--files-only` to narrow it.
 - See [Consumer Adoption](consumer_adoption.md) to supply your own storage or providers. Your application controls authorization and encryption. Biblios includes no MCP server.
 
 Castle keeps the original files, current rows and their links. Drawbridge converts supported files to Markdown. Palace indexes that text and the row fields you select. You can download an unsupported file even when it has no searchable text.

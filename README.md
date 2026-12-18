@@ -6,7 +6,9 @@ Biblios keeps files, live tables and a search index together in a directory call
 
 **Biblios 1.0.0 removes data permanently, including on older shelves.** It erases the selected history, edited mirrors, index records and last-owned source bytes. Replacement hides the previous content immediately and schedules cleanup. Upgrade readers together and preserve independent copies before adopting this [retention change](project/RELEASE.md#update-and-uninstall).
 
-The Python library and 25-command CLI preserve [released behavior](policies/backward-compatibility.md) outside that change. See the [application integration guide](project/ADOPTION.md) for binding, retry and history. MCP is not included. A shelf provides no encryption, authentication or authorization. Protect sensitive material in the surrounding application and storage.
+**In 1.0.1, terminal search includes both documents and indexed live table rows.** Run `biblios search --shelf my-shelf ferry` to search both. Use `--files-only` to exclude rows. With `--json` or redirected output, add `--include-rows` to include them. [Python defaults](project/ADOPTION.md#live-tables) stay file-only.
+
+See the [compatibility policy](policies/backward-compatibility.md) and [application integration guide](project/ADOPTION.md) for binding, retry and history. MCP is not included. A shelf provides no encryption, authentication or authorization. Protect sensitive material in the surrounding application and storage.
 
 ## Install
 
@@ -52,7 +54,7 @@ To try live tables with invented data, run the [offline example](project/example
 ./bin/python project/examples/live_tables.py
 ```
 
-A shelf can hold many tables. A single entry holds each table's identity. Rows have independent versions. Select which text fields enter the index and pass `include_rows=True` for mixed file and row results. [Live tables](project/ADOPTION.md#live-tables) explains concurrency, search delay and permanent deletion of last-linked attachments.
+A shelf can hold many tables. A single entry holds each table's identity. Rows have independent versions. Select which text fields enter the index and pass `include_rows=True` in Python for mixed file and row results. [Live tables](project/ADOPTION.md#live-tables) explains concurrency, search delay and permanent deletion of last-linked attachments.
 
 ## Prerequisites and limits
 
