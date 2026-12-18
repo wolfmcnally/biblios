@@ -35,3 +35,65 @@ def tmp_path():
     root.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix="case-", dir=root) as directory:
         yield Path(directory)
+
+
+# Targeted fixture isolation (Starter 1.12.0): keep ephemeral uv script virtualenvs and
+# throwaway execution telemetry out of the machine's shared cache and state roots.
+import atexit as _atexit  # noqa: E402
+import os as _os  # noqa: E402
+import shutil as _shutil  # noqa: E402
+import tempfile as _tempfile  # noqa: E402
+from pathlib import Path as _Path  # noqa: E402
+
+ISOLATED_UV_CACHE_MARKER = "AGENTIC_STARTER_UV_SCRIPT_CACHE_ISOLATED"
+TELEMETRY_DIR_ENV = "AGENTIC_STARTER_EXECUTION_TELEMETRY_DIR"
+
+
+def isolate_fixture_execution_telemetry(
+    environment: dict[str, str], runtime_root: _Path
+) -> _Path | None:
+    """Direct pytest runs keep fixture telemetry out of the machine's shared state root."""
+    if environment.get(TELEMETRY_DIR_ENV):
+        return None
+    runtime_root.mkdir(parents=True, exist_ok=True)
+    spool = _Path(_tempfile.mkdtemp(prefix="telemetry-", dir=runtime_root))
+    environment[TELEMETRY_DIR_ENV] = str(spool)
+    _atexit.register(_shutil.rmtree, spool, True)
+    return spool
+
+
+def isolate_fixture_uv_script_cache(
+    environment: dict[str, str], runtime_root: _Path
+) -> _Path | None:
+    """Direct pytest runs keep ephemeral `uv run --script` virtualenvs out of shared cache."""
+    if environment.get(ISOLATED_UV_CACHE_MARKER) or environment.get("PYTEST_XDIST_WORKER"):
+        return None
+    explicit = environment.get("UV_CACHE_DIR")
+    if explicit:
+        source = _Path(explicit).expanduser()
+    elif environment.get("XDG_CACHE_HOME"):
+        source = _Path(environment["XDG_CACHE_HOME"]).expanduser() / "uv"
+    else:
+        source = _Path.home() / ".cache" / "uv"
+    runtime_root.mkdir(parents=True, exist_ok=True)
+    overlay = _Path(_tempfile.mkdtemp(prefix="uv-script-cache-", dir=runtime_root))
+    if source.is_dir():
+        for entry in source.iterdir():
+            if entry.name in ("environments-v2", ".lock", "CACHEDIR.TAG") or entry.name.startswith(
+                ".tmp"
+            ):
+                continue
+            try:
+                (overlay / entry.name).symlink_to(entry)
+            except OSError:
+                continue
+    (overlay / "environments-v2").mkdir(exist_ok=True)
+    environment["UV_CACHE_DIR"] = str(overlay)
+    environment[ISOLATED_UV_CACHE_MARKER] = "1"
+    _atexit.register(_shutil.rmtree, overlay, True)
+    return overlay
+
+
+_ISOLATED_PROOF_RUNTIME = _Path(__file__).resolve().parents[1] / ".kickoff" / "proof-runtime"
+isolate_fixture_execution_telemetry(_os.environ, _ISOLATED_PROOF_RUNTIME)
+isolate_fixture_uv_script_cache(_os.environ, _ISOLATED_PROOF_RUNTIME)

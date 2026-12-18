@@ -219,7 +219,7 @@ def prepare_script_environments(
     return prepared
 
 
-def main() -> int:
+def _run_main() -> int:
     import yaml
 
     root = Path(__file__).resolve().parents[2]
@@ -233,6 +233,92 @@ def main() -> int:
         print(f"TEST INCOMPLETE: supervisor could not run: {exc}", file=sys.stderr)
         return INCOMPLETE
     return result.returncode
+
+
+# Targeted fixture isolation (Starter 1.12.0): confine ephemeral uv script environments and
+# throwaway execution telemetry to disposable per-run directories.
+import contextlib as _contextlib  # noqa: E402
+import shutil as _shutil  # noqa: E402
+import tempfile as _tempfile  # noqa: E402
+
+ISOLATED_UV_CACHE_MARKER = "AGENTIC_STARTER_UV_SCRIPT_CACHE_ISOLATED"
+TELEMETRY_DIR_ENV = "AGENTIC_STARTER_EXECUTION_TELEMETRY_DIR"
+
+
+@_contextlib.contextmanager
+def isolated_script_cache(
+    root: Path,
+    *,
+    base_cache: Path | None = None,
+    environment: dict[str, str] | None = None,
+):
+    env = os.environ if environment is None else environment
+    if base_cache is not None:
+        source = base_cache
+    elif env.get("UV_CACHE_DIR"):
+        source = Path(env["UV_CACHE_DIR"]).expanduser()
+    elif env.get("XDG_CACHE_HOME"):
+        source = Path(env["XDG_CACHE_HOME"]).expanduser() / "uv"
+    else:
+        source = Path.home() / ".cache" / "uv"
+    runtime_root = root / ".kickoff" / "proof-runtime"
+    runtime_root.mkdir(parents=True, exist_ok=True)
+    overlay = Path(_tempfile.mkdtemp(prefix="uv-script-cache-", dir=runtime_root))
+    previous_cache = env.get("UV_CACHE_DIR")
+    previous_marker = env.get(ISOLATED_UV_CACHE_MARKER)
+    try:
+        if source.is_dir():
+            for entry in source.iterdir():
+                if entry.name in (
+                    "environments-v2",
+                    ".lock",
+                    "CACHEDIR.TAG",
+                ) or entry.name.startswith(".tmp"):
+                    continue
+                try:
+                    (overlay / entry.name).symlink_to(entry)
+                except OSError:
+                    continue
+        (overlay / "environments-v2").mkdir(exist_ok=True)
+        env["UV_CACHE_DIR"] = str(overlay)
+        env[ISOLATED_UV_CACHE_MARKER] = "1"
+        yield overlay
+    finally:
+        if previous_cache is None:
+            env.pop("UV_CACHE_DIR", None)
+        else:
+            env["UV_CACHE_DIR"] = previous_cache
+        if previous_marker is None:
+            env.pop(ISOLATED_UV_CACHE_MARKER, None)
+        else:
+            env[ISOLATED_UV_CACHE_MARKER] = previous_marker
+        _shutil.rmtree(overlay, ignore_errors=True)
+
+
+@_contextlib.contextmanager
+def isolated_execution_telemetry(root: Path, *, environment: dict[str, str] | None = None):
+    env = os.environ if environment is None else environment
+    if env.get(TELEMETRY_DIR_ENV):
+        yield None
+        return
+    runtime_root = root / ".kickoff" / "proof-runtime"
+    runtime_root.mkdir(parents=True, exist_ok=True)
+    spool = Path(_tempfile.mkdtemp(prefix="telemetry-", dir=runtime_root))
+    env[TELEMETRY_DIR_ENV] = str(spool)
+    try:
+        yield spool
+    finally:
+        env.pop(TELEMETRY_DIR_ENV, None)
+        _shutil.rmtree(spool, ignore_errors=True)
+
+
+def main() -> int:
+    root = Path(__file__).resolve().parents[2]
+    with _contextlib.ExitStack() as stack:
+        if not os.environ.get(ISOLATED_UV_CACHE_MARKER):
+            stack.enter_context(isolated_script_cache(root))
+        stack.enter_context(isolated_execution_telemetry(root))
+        return _run_main()
 
 
 if __name__ == "__main__":
