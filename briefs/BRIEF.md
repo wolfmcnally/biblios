@@ -1,6 +1,6 @@
 ---
 title: "Biblios"
-date: 2026-11-06
+date: 2026-12-18
 status: draft
 scope: "Entry point: thesis, operator requirements, the shelf design, consumers, proposals and unresolved decisions."
 ---
@@ -66,10 +66,10 @@ The library is the API; the CLI and the MCP server are thin over it. File operat
 
 - `init`: create a shelf, initialize its namespace, and set Palace's embedder selector for its store. The manifest records nothing about the embedder.
 - `add PATH FILE…`, `mkdir PATH`: create entries. Bytes enter Castle once; a file whose content is already in the shelf is reported, and the user decides whether a second entry pointing at the same bytes is wanted.
-- `update PATH FILE`: replace an entry's content under the same entry id, name and metadata.
-- `rename`, `move`, `copy`, `remove PATH`: the namespace's own operations. `remove` is logical deletion: the entry leaves the tree and its chunks leave the index in place with no embedding call; the bytes stay in Castle.
-- `excise`: a separate, explicit operation that moves Castle and its namespace to a successor epoch, retiring selected bytes and metadata. It is never implied by `remove`. (Operator, 2026-11-06.)
-- **Purpose of the two removals (operator, 2026-11-12, relayed by the factotum).** In the operator's words: "The main purpose of delete is normal reorganization while still maintaining grow-only a[n] paper trail guarantees. The main use case for excise is cleaning up classified information spills." Both make the removed document unsearchable; their implementations may differ. `remove` therefore keeps the grow-only history and the original bytes in Castle while its hits are refused at once and its index rows leave at the next reconcile. `excise` must leave none of the selected document's text in any store Biblios manages, including the keyword index's internal segments, free pages and write-ahead logs. It does not reach copies outside those stores: backups, synchronized or external copies, text already sent to an embedding or rerank provider, operating-system temporary files, and blocks a file system or storage device keeps after a file is rewritten or unlinked. Biblios does not claim physical erasure of the medium. Delete is not reversible and is not a goal to make so: in the operator's words, "I haven’t made it a goal to make delete reversible at this time. It’s highly complex and would probably require us to implement full journaling." There is no built-in undo or journaling; the grow-only paper trail and content retention are the whole guarantee. "The normal course of action for un-delete will be restore from backup. Of course that could also restore excised records, but that’s not our problem at this time." (Operator, 2026-11-12, relayed by the factotum.) Backups are therefore not sanitized by excise, and propagating an excision into backups is not a current requirement.
+- `update PATH FILE` replaces the current contents under the same entry ID, name and metadata. Suppress the old projection immediately. Reclaim obsolete versions and their derived data in background batches once independent owners permit it.
+- `rename`, `move` and `copy` use the namespace. A shelf can contain multiple [live tables](live-tables.md) alongside files and directories. A table occupies one named entry.
+- `remove PATH` permanently excises the selected entry and its dependent data. A successful removal cleans the index and releases Castle bytes whose final owner is gone. Row deletion does the same for the row and its last-owned attachments. An unsafe or incomplete purge must refuse or require recovery.
+- **Retention changed on 2026-12-18.** The operator chose this behavior for future removals on every supported shelf, superseding the earlier distinction between ordinary logical deletion and permanent removal. Opening a shelf does not authorize purging prior deletions. Explicit `excise` remains available for selecting older history. Independent copies, backups, information sent to a provider and physical storage outside managed files are outside either operation.
 - `ls`, `stat`, `tags`: the tree and an entry's metadata.
 - `reconcile`: bring mirrors and index into agreement with the namespace: drop what no live entry names, convert and index what is missing or at another digest, one entry at a time and smallest first, through Palace's per-file update; recover a missing store or interrupted full build through Palace build. The step reports progress per entry, yields to a newer change at an embedding-slice boundary, and advances a shelf-wide watermark only after a complete match, so `index_status` can say how far the index is behind the namespace. This is the secured adapter-reached consumer's `NodeIndex.reconcile`, extracted, with its progress and preemption.
 - `verify`: Castle journal verification, namespace-to-mirror digests, Palace's own per-file hashes against the live mirrors, and Palace's own check of its built stamp against its declared selector.
@@ -144,7 +144,7 @@ Recorded from the operator's answers of 2026-11-06, collected through a Fenric w
 - Mixed embedding identities in a stack are **refused**; shelves are meant to be integrated into single applications with one embedder.
 - A secured consumer **wraps the shelf**; Biblios keeps its records in the clear and offers no per-record sealing hook.
 - Files in a shelf are **Castle namespace entries with paths**; the namespace is the shelf's file system, atomic per operation, with no live partial writes.
-- `remove` retires; a separate explicit **`excise`** purges. Delete serves reorganization under a grow-only paper trail; excise serves cleanup of classified information spills (operator, 2026-11-12; see Operations).
+- The operator chose permanent removal on all supported shelves and background reclamation after edits on 2026-12-18. See [Operations](#operations).
 - Packaging is **open**, to be investigated against the four deployment shapes in requirement 8.
 - License is **MIT**.
 - The **Python library is the basic interface** for development and testing; CLI and MCP server are thin and later.
@@ -160,7 +160,6 @@ Recorded from the operator's answers of 2026-11-06, collected through a Fenric w
 - **Packaging and the four deployment shapes.** Whether one package with subcommands or a library plus a server package; what a static single-shelf deployment installs and what it leaves out; how an adapter-reached shelf (the secured adapter-reached consumer) presents itself to a stack. An investigation brief is proposed above.
 - **Duplicate content within a shelf.** Whether `add` of bytes already present creates a second entry (the namespace allows it) or refuses unless asked. The brief proposes report, then let the user choose.
 - **Mirror keying on export.** Derived artifacts are keyed by entry id; a snapshot export writes files under their paths. Whether the exported tree should also carry mirrors under paths, for readers without Biblios, is open.
-- **Excision scope exposed to users.** Castle's excision selects content, entries, operations and metadata and requires explicit coverage of every dependency. How much of that surface `excise` exposes, versus a simpler "purge this entry and everything only it referenced", is open.
 
 ## Catalog
 
@@ -168,4 +167,4 @@ This is the entry-point brief. Research and design briefs that follow are indexe
 
 - [Metadata authority](metadata-authority.md): Castle is the authority for current attributes and filenames, mirrors are content, and header fields Castle does not control are searchable as attributed metadata (operator, 2026-11-13).
 - [Provider throttling](provider-throttling.md): Palace's typed provider failures, retry rule, request pacer and deadline scope, and how Biblios classifies, stops and accounts for a throttle (operator, 2026-11-17).
-- [Live tables](live-tables.md) explores row-level storage, concurrent editing and search, with measured file experiments and a proposed Python API.
+- [Live tables](live-tables.md) covers storage, shared attachment ownership, concurrent editing, search and cleanup.

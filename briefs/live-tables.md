@@ -7,17 +7,22 @@ scope: Row storage, concurrent edits and search for live tables in a shelf.
 
 # Live tables in Biblios
 
-A live table would let an application put a chat history on a shelf, read the latest messages immediately and find individual messages in the same search as documents. I recommend one named table in the shelf tree, stable row IDs and independent indexing of each row's selected text. Correcting one message should leave every other message searchable.
+Many named tables can share a shelf with files and folders. For example, an application can put chat messages in one table, read the newest messages immediately and search them alongside documents. Correcting one message should leave every other message searchable.
 
-Biblios 0.7.3 has file and directory entries. It has no live table API or background service that guarantees a catch-up time. The three rulings below govern future live tables. The rest of the design remains a proposal.
+A table has one stable entry ID and follows its parent directory’s name and capacity rules. Rows consume no additional namespace entries. Different folders may use the same leaf name. The table stores current values and compact operation receipts. Index only the text columns the application selects.
 
 ## Operator rulings
 
-On 2026-12-18 the operator chose the following behavior for live tables. Existing files keep their current retention and replay behavior.
+On 2026-12-18 the operator extended the following retention decisions to future operations on every supported shelf. Earlier file and row deletion proposals have been superseded.
 
 1. **Keep the latest values and compact receipts.** An edit replaces the previous row values. Release superseded values once copies, snapshots, active reads and crash recovery no longer need them. Keep enough information to recognize retries, return receipts and detect conflicts without archiving every edit's contents. A caller cannot rely on retrieving an arbitrary past version.
-2. **Excision can target one row.** Ordinary deletion hides a message and retains its last values. Explicit excision permanently removes every retained version of the selected row while preserving unrelated rows. Preview affected copies and snapshots that Biblios manages and refuse an incomplete purge. As with [shelf excision](BRIEF.md#operations), independent backups and data already sent to providers remain outside its reach.
+2. **Remove permanently.** A row deletion excises its values, prior searchable representations, attachment links and files with no other owner. A file or subtree removal has the same effect on its selected history and derived records. An independent copy remains independent. Require exclusive custody and refuse unsafe cleanup. Opening a shelf does not purge previous removals. See [shelf operations](BRIEF.md#operations) for limits.
 3. **Withdrawing a column from search takes effect immediately.** As soon as the selection change commits, exclude the withdrawn field from search results and all new embedding and reranking requests, including retries. Acknowledge the change without waiting for cleanup. Remove obsolete index data in the background and report progress until cleanup finishes. Old index data can remain on disk in the meantime. The source column stays intact.
+4. **Reclaim replaced versions in batches.** Reads and new provider requests use current data. Discard obsolete file and row versions and their stale indexes in the background. Show pending cleanup and failures, rediscover unfinished work after reopening and allow an explicit drain. A successful edit can precede completion of that cleanup.
+
+## Attachment ownership
+
+**Attach existing files.** Link one or more file entries to a row by stable entry ID and exact content address. Each entry supplies its own path and media type. Store bytes once per content address. Use ordinary file conversion and indexing where supported. Other file types remain downloadable. An update may append links. The client decides how to preview attachments. A copied table can share a file. Removing the last link excises the linked entry and only the bytes no longer owned elsewhere.
 
 ## What the file experiments established
 
@@ -59,11 +64,11 @@ A table has a stable shelf entry ID, a schema revision and a sequence of committ
 
 Keep the current row values, version numbers and deletion records under Castle's authority. One committed mutation must bind the row change, the operation ID, the request digest, the receipt and enough information to rediscover the change after a crash. A write to one database followed by a best-effort enqueue in another can lose the only notice of a committed row.
 
-Recovery must be able to rebuild the table from the retained state without replaying a permanent stream of old row values. A version number can tell a caller that a message changed even after the earlier text is gone. Receipts still grow with the number of writes. Account for them separately from row contents and avoid retaining a full request body in a retry record. Ordinary reclamation may leave traces in free pages and write-ahead logs. Explicit excision must cover those traces in stores Biblios manages.
+Recovery must be able to rebuild the table from the retained state without replaying a permanent stream of old row values. A version number can tell a caller that a message changed even after the earlier text is gone. Receipts still grow with the number of writes. Account for them separately from row contents and avoid retaining a full request body in a retry record. Ordinary reclamation may leave traces in free pages and write-ahead logs. Excision must cover those traces in stores Biblios manages.
 
-SQLite is a good local representation for typed reads, predicates and paging. Use a rebuildable projection keyed by table and row ID, with the last applied source revision. A direct read must see at least the caller's acknowledged write. Catch up the projection, read from the source or report unavailability if that cannot be done. Search may lag independently. Route writes through Biblios. Editing a database in place behind an immutable content address would invalidate history, replay and seals. Importing an outside SQLite file is a separate snapshot operation.
+A direct read must see at least the caller's acknowledged write or report unavailability. Search may lag independently. Route writes through Biblios. Editing a database in place behind an immutable content address would invalidate history, replay and seals. Importing an outside SQLite file is a separate snapshot operation.
 
-The two storage questions worth prototyping first are whether Castle can commit and report individual row changes while reclaiming superseded values without one namespace file per row, and whether Palace can replace or retire one stable logical source without generating a filename chunk. Keep the work for one ordinary edit proportional to the affected data. Prefer existing public primitives wherever those experiments meet the contract. A native row capability would need those guarantees before it could replace the file prototype.
+Castle’s table interface stores current typed values, versions, links and compact receipts together. Read and page those rows directly. Palace’s logical text sources allow a stable row key with no filename chunk. Keep ordinary edit work proportional to affected data. Full removal may rebuild a store and must preserve unrelated records.
 
 ## Proposed Python API
 
@@ -123,8 +128,8 @@ Sealing should freeze an exact source revision, settle the projection and search
 
 Test the [operator rulings](#operator-rulings) with three cases.
 
-- **Edit retention.** Repeatedly edit one row with distinct values. Hold a snapshot across an edit and verify that it still reads its original value. After releasing it and completing recovery, measure retained row contents and receipts separately as the edit count increases. Check that unneeded values are reclaimed. Rebuild the read projection, replay an early edit and verify that its receipt returns without replacing the latest values.
-- **Excision.** Copy a table, take a snapshot, then edit and logically delete a message. Verify that deletion retains the last values. Check that the excision preview identifies the copy and snapshot and that an incomplete selection is refused. After excision, verify that neither version's text remains in the managed stores. Retry the insert and check for a redacted result, no recreated row and a conflict on changed input. Confirm that unrelated messages remain readable and searchable.
+- **Edit retention.** Edit a row repeatedly. Keep a separate table copy at its original version. Verify that current values, independent copies and compact receipts survive reopening without archiving intermediate bodies. Replaying an early edit must leave the latest values untouched. A namespace snapshot records a table entry, with no saved row bodies.
+- **Excision.** Add multiple attachments, share one with an independent copy, then remove the row. Check the managed stores for stale text and unowned attachment bytes. Confirm the copy and shared file survive until their own removal. Retry an excised insert and verify redaction without resurrection. Reuse of its operation ID for different inputs must fail.
 - **Column withdrawal.** Index a unique phrase in one field. Pause cleanup and withdraw the field. Verify that the change succeeds with cleanup still pending. Check that the phrase is absent from shelf and stack results and from every new provider request, including a queued retry. Release a late embedding result and verify it cannot republish the old text. Reopen and finish cleanup. Check that the obsolete index entries are gone, progress shows completion and the source value is still readable.
 
 The most useful next experiment is a small end-to-end table with two clients, a deliberately delayed embedder and a reference set of live rows. Race same-row edits, unrelated appends, deletion during embedding and a schema change that removes a searchable field. Crash between commit and indexing, replay an insert, reopen, then compare every eligible row and version with the reference set. Capture actual provider inputs for a sentinel in an excluded column. Check that deleting the first row leaves the other vectors untouched. Compare live, sealed and reopened results in a mixed stack. Measure commit-to-visibility percentiles, oldest outstanding work and provider inputs under steady writes, bursts and recovery before promising a latency bound.
@@ -133,4 +138,4 @@ The most useful next experiment is a small end-to-end table with two clients, a 
 
 - [Shelf and stack design](BRIEF.md), [metadata authority](metadata-authority.md), [Castle change discovery and replay](castle-incremental-admission-requirement.md) and [provider throttling](provider-throttling.md).
 - [Released consumer contract](../project/ADOPTION.md), [shelf operations](../project/biblios/shelf.py), [search evidence](../project/biblios/search.py) and [progress reporting](../project/biblios/progress.py).
-- Local experiments and source inspection on 2026-12-17 and 2026-12-18. The [locked dependencies](../project/uv.lock) identify the versions examined, including Castle's `namespace.MAX_ENTRIES` and Palace's `index.schema.compute_chunk_id`.
+- Local experiments and source inspection on 2026-12-17 and 2026-12-18. The experiments used the dependency versions named above. The [current lock](../project/uv.lock) records the actual development versions.
