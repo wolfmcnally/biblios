@@ -29,6 +29,16 @@
       "with": "        pass"
     }
   },
+  "pytest:project/tests/test_cleanup.py::test_bound_replacement_publishes_only_on_exact_writable_readmission": {
+    "command": "./bin/test -n 0 'project/tests/test_cleanup.py::test_bound_replacement_publishes_only_on_exact_writable_readmission' -q --tb=short",
+    "defect": "Skip index ownership when resuming a committed replacement through a bound opener.",
+    "expect": "DID NOT RAISE ConsumerError",
+    "plant": {
+      "path": "project/biblios/cleanup.py",
+      "replace": "            with writer(shelf.root, palace=shelf.palace_store):\n                _finish_publication(shelf, intent)",
+      "with": "            _finish_publication(shelf, intent)"
+    }
+  },
   "pytest:project/tests/test_cleanup.py::test_delete_serializes_retry_and_invalidates_open_listing": {
     "command": "./bin/test -n 0 'project/tests/test_cleanup.py::test_delete_serializes_retry_and_invalidates_open_listing' -q --tb=short",
     "defect": "Keep the original child listing across a committed deletion.",
@@ -45,8 +55,8 @@
     "expect": "unsubmitted removal deleted a replacement",
     "plant": {
       "path": "project/biblios/cleanup.py",
-      "replace": "                        _reserve_removal(shelf, doc)\n                    abort_delete(",
-      "with": "                        pass\n                    abort_delete("
+      "replace": "                        _reserve_removal(shelf, doc)\n                    abort_reservation(",
+      "with": "                        pass\n                    abort_reservation("
     }
   },
   "pytest:project/tests/test_cleanup.py::test_embedding_stops_between_slices_and_before_a_physical_retry": {
@@ -497,6 +507,26 @@
       "with": "    issued = None"
     }
   },
+  "pytest:project/tests/test_lifecycle.py::test_first_use_recovery_follows_only_the_original_outcome": {
+    "command": "./bin/test -n 0 'project/tests/test_lifecycle.py::test_first_use_recovery_follows_only_the_original_outcome' -q --tb=short",
+    "defect": "Omit the first table's row store after the source commits.",
+    "expect": "a committed table lacks its row store",
+    "plant": {
+      "path": "project/biblios/cleanup.py",
+      "replace": "    if kind == \"create-table\":\n        row_index.install(shelf)",
+      "with": "    if kind == \"create-table\":\n        pass"
+    }
+  },
+  "pytest:project/tests/test_lifecycle.py::test_first_use_rejection_keeps_the_original_shelf": {
+    "command": "./bin/test -n 0 'project/tests/test_lifecycle.py::test_first_use_rejection_keeps_the_original_shelf' -q --tb=short",
+    "defect": "Retain the rejected replacement in the managed edit queue.",
+    "expect": "a rejected request left bookkeeping behind",
+    "plant": {
+      "path": "project/biblios/cleanup.py",
+      "replace": "            if document.get(\"publication\") == \"replace-content\":\n                db.execute(\"DELETE FROM edits WHERE operation=?\", (document[\"operation_id\"],))",
+      "with": "            if False:\n                db.execute(\"DELETE FROM edits WHERE operation=?\", (document[\"operation_id\"],))"
+    }
+  },
   "pytest:project/tests/test_lifecycle.py::test_known_snapshot_rejection_preserves_the_dynamic_shelf": {
     "command": "./bin/test -n 0 'project/tests/test_lifecycle.py::test_known_snapshot_rejection_preserves_the_dynamic_shelf' -q --tb=short",
     "defect": "Leave the intent on disk after a proven no-effect refusal.",
@@ -507,6 +537,16 @@
       "with": "                _require_abort(shelf, request, outcome.state)"
     }
   },
+  "pytest:project/tests/test_lifecycle.py::test_lost_reservation_reply_fences_the_handle_until_reopen": {
+    "command": "./bin/test -n 0 'project/tests/test_lifecycle.py::test_lost_reservation_reply_fences_the_handle_until_reopen' -q --tb=short",
+    "defect": "Allow continued use of a handle after the reservation acknowledgement is lost.",
+    "expect": "an unresolved reservation admitted a second writer",
+    "plant": {
+      "path": "project/biblios/cleanup.py",
+      "replace": "            yield db\n    except BaseException as error:\n        shelf.close()",
+      "with": "            yield db\n    except BaseException as error:\n        pass"
+    }
+  },
   "pytest:project/tests/test_lifecycle.py::test_matching_intent_and_entry_alone_cannot_authorize_conversion": {
     "command": "./bin/test -n 0 'project/tests/test_lifecycle.py::test_matching_intent_and_entry_alone_cannot_authorize_conversion' -q --tb=short",
     "defect": "Ignore a mismatch between the saved request and Castle's committed fingerprint.",
@@ -515,6 +555,16 @@
       "path": "project/biblios/derived.py",
       "replace": "if saved != result.request_fingerprint:",
       "with": "if False:"
+    }
+  },
+  "pytest:project/tests/test_lifecycle.py::test_pending_replacement_binds_the_old_version_before_recovery": {
+    "command": "./bin/test -n 0 'project/tests/test_lifecycle.py::test_pending_replacement_binds_the_old_version_before_recovery' -q --tb=short",
+    "defect": "Omit the edit row from the pending reservation digest.",
+    "expect": "a different version became eligible for erasure",
+    "plant": {
+      "path": "project/biblios/cleanup.py",
+      "replace": "return recipe_digest({**doc, \"edit\": list(edit) if edit else None})",
+      "with": "return recipe_digest(doc)"
     }
   },
   "pytest:project/tests/test_lifecycle.py::test_pending_seal_fences_bindings_and_refuses_changed_evidence": {
@@ -553,8 +603,8 @@
     "expect": "retry regenerated the request",
     "plant": {
       "path": "project/biblios/shelf.py",
-      "replace": "                _reserve_request(volatile, request)\n                cleanup.queue(self, request)",
-      "with": "                _reserve_request(volatile, request)\n                if kind == \"create-file\":\n                    args[\"entry_id\"] = _uuid()\n                cleanup.queue(self, request)"
+      "replace": "                _reserve_request(volatile, request)\n                intents = creation_intents(",
+      "with": "                _reserve_request(volatile, request)\n                if kind == \"create-file\":\n                    args[\"entry_id\"] = _uuid()\n                intents = creation_intents("
     }
   },
   "pytest:project/tests/test_lifecycle.py::test_unsubmitted_paths_cannot_follow_a_replaced_directory": {

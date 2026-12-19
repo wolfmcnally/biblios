@@ -7,6 +7,7 @@ import json
 import os
 from dataclasses import replace
 
+import pytest
 from castle import cas
 from castle.namespace import MutationRequest, execute_namespace, namespace_operation
 from palace.index.pacing import WaitInterrupted, check_scope
@@ -57,6 +58,41 @@ def test_history_of_an_independent_writer_survives_a_shared_edit(tmp_path):
             namespace_operation(shelf._handle, first.operation_id).state,
             cas.object_path(shelf.castle_root, original).is_file(),
         ) == ("committed", True), "cleanup erased an independent historical owner"
+
+
+def test_bound_replacement_publishes_only_on_exact_writable_readmission(tmp_path, monkeypatch):
+    fixture = consumer_fixture(tmp_path)
+    try:
+        bound = fixture.bound
+        entry = bound.curate(fixture.request()).mutation.affected_entry_ids[0]
+        revision = bound.view.revision
+        mutation = CurationRequest(identifier(), revision, ReplaceContent(entry, b"updated"))
+        manifest = (fixture.binding.root / "shelf.json").read_bytes()
+
+        def fail(root, manifest):
+            raise OSError("cannot publish")
+
+        with monkeypatch.context() as fault:
+            fault.setattr(cleanup, "_publish", fail)
+            with pytest.raises(ConsumerError, match="cleanup-recovery-required"):
+                bound.curate(mutation)
+        assert not fixture.handle.closed
+        assert namespace_operation(fixture.handle, mutation.operation_id).state == "committed"
+        assert (fixture.binding.root / "shelf.json").read_bytes() == manifest
+        with pytest.raises(ConsumerError):
+            bound.download(entry)
+        with pytest.raises(ConsumerError, match="cleanup-recovery-required"):
+            fixture.reopen(read_only=True)
+        with cleanup.writer(fixture.binding.root):
+            with pytest.raises(ConsumerError, match="writer-busy"):
+                fixture.reopen()
+        assert (fixture.binding.root / "shelf.json").read_bytes() == manifest
+        owner = fixture.reopen()
+        assert owner.curate(mutation).replayed and owner.view.revision == revision + 1
+        assert owner.download(entry) == b"updated"
+        assert owner.cleanup_status().pending == 1 and owner.drain_cleanup().pending == 0
+    finally:
+        fixture.close()
 
 
 def test_rejected_write_does_not_retain_the_old_contents(tmp_path, monkeypatch):

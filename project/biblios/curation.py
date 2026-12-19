@@ -9,6 +9,7 @@ from __future__ import annotations
 import hashlib
 import unicodedata
 import uuid
+from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
@@ -460,9 +461,9 @@ def execute(
                             volatile.record_intents(
                                 compiled.operation_id, request.expected_revision, intents
                             )
-                        cleanup.queue(bound._shelf, compiled)
-                    dispatched = True
-                    result = execute_namespace(handle, compiled, sources)
+                    with nullcontext() if replayed else cleanup.queued(bound._shelf, compiled):
+                        dispatched = True
+                        result = execute_namespace(handle, compiled, sources)
                     if (
                         replayed
                         and compiled.kind

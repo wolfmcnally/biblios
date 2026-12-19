@@ -1237,7 +1237,7 @@ def excise(
             )
         except NamespaceError as error:
             if error.effect == "none":
-                cleanup.abort_delete(bound.binding.root, document, _marker(bound.binding))
+                cleanup.abort_reservation(bound.binding.root, document, _marker(bound.binding))
             else:
                 bound._close_after_excision()
             raise ConsumerError(error.code, stage="history", effect=error.effect) from error
@@ -1308,7 +1308,7 @@ def _check_unsubmitted(
         ).value
         if proposal.request != compiled:
             raise ConsumerError("recovery-binding-mismatch", stage="history")
-        cleanup.abort_delete(binding.root, document, _marker(binding))
+        cleanup.abort_reservation(binding.root, document, _marker(binding))
         raise ConsumerError("excision-not-submitted", stage="history")
 
 

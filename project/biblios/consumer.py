@@ -148,7 +148,7 @@ class BoundShelf(TableAccess):
             yield
 
     def _admit(self, *, write: bool = False, recover: bool = False) -> ShelfView:
-        if self._closed:
+        if self._closed or self._shelf._closed:
             raise ConsumerError("closed", stage="binding")
         if write and self.binding.access != "read-write":
             raise ConsumerError("read-only", stage="binding")

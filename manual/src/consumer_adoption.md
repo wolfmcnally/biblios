@@ -76,6 +76,8 @@ Replacing a file immediately stops its previous version from serving. Cleanup ba
 
 Finite history references still cover pre-upgrade data and independent owners. For historical selections, review `preview_excision` including the affected operations, entries, content and snapshots. Metadata-only redaction leaves surviving files downloadable.
 
+Creating the first table or replacing a file can enable managed cleanup. A rejected request leaves the shelf format and cleanup queue unchanged. If the writer stops, keep the entire shelf intact. Confirm that the former writer and any inherited locks are gone. Reopen with the same version under the original writable ownership and check the outcome before retrying. A read-only binding cannot finish this work.
+
 An explicit historical cutover invalidates the old facade, disposes of selected library-derived disclosures and returns an explicit successor binding. It does not resume application service. Interrupted cleanup blocks admission until recovery with the original roots and operation completes. Library observations describe local commits; they are not authenticated external publication receipts.
 
 See the source distribution's `ADOPTION.md` for the full API, effect, retry, checkpoint and filesystem contract. The [Command-Line Tool](command_line.md) exposes permanent removal and cleanup. The surrounding application must qualify its own security, storage and publication behavior.

@@ -125,7 +125,6 @@ class TableAccess:
         control: CallControl = CallControl(),
     ) -> LiveTable:
         """Create a named table with fixed columns. Retain the operation ID for retry."""
-        from biblios import row_index
         from biblios.errors import BibliosError
         from biblios.shelf import _split
 
@@ -161,8 +160,6 @@ class TableAccess:
                     shelf._handle.info(), op, tid, parent, name, columns, searchable
                 )
                 cleanup._local(shelf, exclusive=False)
-                cleanup.enable(shelf)
-                row_index.install(shelf)
                 shelf._mutate(req.kind, req.args, operation_id=op)
             return LiveTable(self, source.get_table(shelf._handle, tid))
 

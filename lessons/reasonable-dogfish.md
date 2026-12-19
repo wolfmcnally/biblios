@@ -9,6 +9,13 @@ filed: '2026-12-18'
 occurrences:
 - date: '2026-12-18'
   ref: Initial Delete refusal and interrupted external dispatch
+- date: '2026-12-19'
+  ref: First table creation on an occupied path published the new format before the
+    name conflict
+- date: '2026-12-19'
+  ref: A rejected first replacement migrated the shelf and left a cleanup job
+- date: '2026-12-19'
+  ref: A refused replacement on an already managed shelf kept an uncommitted edit
 ---
 
 A known initial rejection preserved the revision and original download, so the first check passed. The same call had upgraded the manifest and created a permanent cleanup database. Use an unconverted fixture, compare the manifest bytes and database inventory before and after refusal, then reopen and retry the original identity. A second case on an already managed shelf cannot expose a first-use migration.

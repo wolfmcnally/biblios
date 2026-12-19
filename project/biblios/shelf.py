@@ -598,12 +598,12 @@ class Shelf(TableAccess):
 
             with closing(VolatileStore(self.palace_store)) as volatile:
                 _reserve_request(volatile, request)
-                cleanup.queue(self, request)
                 intents = creation_intents(kind, args, self._live() if kind == "duplicate" else {})
                 if intents:
                     # A creation's intent precedes dispatch. Only a commit gives a grant.
                     volatile.record_intents(request.operation_id, revision, list(intents))
-                result = execute_namespace(self._handle, request, content or {})
+                with cleanup.queued(self, request):
+                    result = execute_namespace(self._handle, request, content or {})
                 if intents:
                     volatile.grant(request.operation_id, result)
         return _mutation(result, args, replayed=False)

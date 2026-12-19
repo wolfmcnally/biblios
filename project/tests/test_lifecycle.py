@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+from contextlib import contextmanager
 from dataclasses import replace
 from pathlib import Path
 
@@ -20,6 +21,7 @@ from biblios import (
     ConsumerError,
     SealedShelfError,
     SealRecord,
+    cleanup,
     cli,
     open_bound_shelf,
     open_shelf,
@@ -93,6 +95,8 @@ def _interrupt(root, kind, stop):
                 shelf.add("note.txt", TIDE.encode())
             elif kind == "replace-content":
                 shelf.update("note.txt", TIDE.encode(), operation_id="update")
+            elif kind == "create-table":
+                shelf.create_table("table", **_TABLE_OPTIONS)
             elif kind == "duplicate":
                 shelf.copy("source", "copy", operation_id="copy")
             else:
@@ -284,6 +288,165 @@ def test_add_refuses_unreadable_metadata_before_creating_an_entry(tmp_path):
         assert owner.ls() == []
         entry = owner.add("bad.txt", b"data", tags=["valid"], operation_id="add")
         assert owner.tags("bad.txt") == ("valid",) and entry.revision_after == revision + 1
+
+
+_TABLE_OPTIONS = dict(
+    columns=(Column("alpha"), Column("beta")),
+    searchable=("beta", "alpha"),
+    operation_id="10c5bf13-d39a-4dce-9917-52fefb3b98b0",
+)
+
+
+def test_lost_reservation_reply_fences_the_handle_until_reopen(tmp_path, monkeypatch):
+    real = cleanup.ledger
+
+    @contextmanager
+    def lose_reply(root, **options):
+        with real(root, **options) as db:
+            yield db
+            recorded = options.get("write") and db.execute(query).fetchone()
+        if recorded:
+            raise OSError("lost reservation reply")
+
+    for kind in ("delete", "replace", "table", "row"):
+        shelf, _ = make_shelf(tmp_path / kind)
+        with shelf:
+            item = shelf.add("note.txt", NOTES.encode())
+            query = "SELECT 1 FROM owner WHERE intent IS NOT NULL"
+            if kind == "row":
+                table = shelf.create_table("table", **_TABLE_OPTIONS)
+                values = {"alpha": "keep", "beta": "also"}
+                row = table.insert(values)
+                query = "SELECT 1 FROM row_erase"
+            revision = shelf.revision
+            with monkeypatch.context() as fault:
+                fault.setattr(cleanup, "ledger", lose_reply)
+                with pytest.raises(ConsumerError, match="cleanup-recovery-required"):
+                    if kind == "delete":
+                        shelf.remove("note.txt", operation_id="remove")
+                    elif kind == "replace":
+                        shelf.update("note.txt", TIDE.encode(), operation_id="update")
+                    elif kind == "table":
+                        shelf.create_table("table", **_TABLE_OPTIONS)
+                    else:
+                        table.delete(row.row_id, if_version=1)
+            try:
+                shelf.mkdir("unrelated")
+            except BibliosError as error:
+                assert "closed" in str(error)
+            else:
+                raise AssertionError("an unresolved reservation admitted a second writer")
+        with open_shelf(shelf.root) as owner:
+            assert owner.revision == revision and owner.download(item.entry_id) == NOTES.encode()
+            assert not owner.cleanup_status().pending
+            if kind == "row":
+                assert owner.table("table").get(row.row_id).values == values
+
+
+def test_first_use_rejection_keeps_the_original_shelf(tmp_path, monkeypatch):
+    def reject(*args, **kwargs):
+        raise NamespaceError("namespace-revision-conflict")
+
+    for managed in (False, True):
+        shelf, _ = make_shelf(tmp_path / str(managed))
+        with shelf:
+            item = shelf.add("note.txt", NOTES.encode())
+            if managed:
+                shelf.update("note.txt", TIDE.encode())
+                shelf.drain_cleanup()
+            revision = shelf.revision
+            original = shelf.download(item.entry_id)
+            manifest = (shelf.root / "shelf.json").read_bytes()
+            with pytest.raises(ConsumerError, match="namespace-name-conflict") as collision:
+                shelf.create_table("note.txt", **_TABLE_OPTIONS)
+            assert collision.value.effect == "none"
+            with monkeypatch.context() as fault:
+                fault.setattr(namespace_transactions, "_changes", reject)
+                with pytest.raises(NamespaceError, match="namespace-revision-conflict") as conflict:
+                    shelf.update("note.txt", b"refused", operation_id="update")
+            assert conflict.value.effect == "none"
+        with open_shelf(shelf.root) as owner:
+            assert owner.revision == revision and owner.download(item.entry_id) == original
+            for key in (_TABLE_OPTIONS["operation_id"], conflict.value.operation_id):
+                assert namespace_operation(owner._handle, key).state == "rejected"
+            assert (shelf.root / "shelf.json").read_bytes() == manifest, (
+                "a refused first use published a new shelf format"
+            )
+            assert (shelf.root / "cleanup.sqlite").exists() == managed
+            assert not owner._table_store and not owner.cleanup_status().pending, (
+                "a rejected request left bookkeeping behind"
+            )
+            with pytest.raises(NamespaceError, match="namespace-revision-conflict"):
+                owner.update("note.txt", b"refused", operation_id="update")
+            assert owner.revision == revision
+
+
+def test_first_use_recovery_follows_only_the_original_outcome(tmp_path):
+    for kind, stop in (
+        ("replace-content", "before"),
+        ("replace-content", "staging"),
+        ("replace-content", "prepared"),
+        ("create-table", "rejected"),
+        ("create-table", "committed"),
+        ("create-table", "published"),
+    ):
+        shelf, _ = make_shelf(tmp_path / stop)
+        with shelf:
+            item = shelf.add("note.txt", NOTES.encode())
+            revision = shelf.revision
+            manifest = (shelf.root / "shelf.json").read_bytes()
+        token = _lost(shelf.root, kind, stop)
+        with open_shelf(shelf.root) as owner:
+            status = namespace_operation(owner._handle, token)
+            if stop in ("before", "staging", "rejected"):
+                assert status.state == ("unknown" if stop == "before" else "rejected")
+                assert owner.revision == revision and not owner.cleanup_status().pending
+                assert owner.download(item.entry_id) == NOTES.encode()
+                assert (owner.root / "shelf.json").read_bytes() == manifest
+                assert not (owner.root / "cleanup.sqlite").exists()
+                if stop == "before":
+                    actual = owner.update("note.txt", TIDE.encode(), operation_id="update")
+                    assert not actual.replayed and actual.operation_id == token
+                continue
+            assert status.state == "committed" and owner.revision == revision + 1
+            if kind == "replace-content":
+                assert owner.download(item.entry_id) == TIDE.encode()
+                assert owner.update("note.txt", TIDE.encode(), operation_id="update").replayed
+                assert owner.cleanup_status().pending == 1
+                owner.drain_cleanup()
+                assert owner.cleanup_status().pending == 0
+            else:
+                table = owner.create_table("table", **_TABLE_OPTIONS)
+                assert owner._table_store, "a committed table lacks its row store"
+                assert table.searchable == ("alpha", "beta") and owner.revision == revision + 1
+                row = table.insert({"alpha": "left", "beta": "right"})
+                assert table.get(row.row_id).values == {"alpha": "left", "beta": "right"}
+
+
+def test_pending_replacement_binds_the_old_version_before_recovery(tmp_path):
+    shelf, _ = make_shelf(tmp_path)
+    with shelf:
+        note = shelf.add("note.txt", NOTES.encode())
+        old = shelf.stat("note.txt").cas_id
+        other = shelf.add("other.txt", b"independent")
+        unrelated = shelf.stat("other.txt").cas_id
+        manifest = (shelf.root / "shelf.json").read_bytes()
+    operation = _lost(shelf.root, "replace-content", "committed")
+    with cleanup.ledger(shelf.root, write=True) as db:
+        db.execute("UPDATE edits SET content=? WHERE operation=?", (unrelated, operation))
+    try:
+        with open_shelf(shelf.root):
+            raise AssertionError("a different version became eligible for erasure")
+    except ConsumerError as error:
+        assert error.code == "cleanup-recovery-required"
+    assert (shelf.root / "shelf.json").read_bytes() == manifest
+    with cleanup.ledger(shelf.root, write=True) as db:
+        db.execute("UPDATE edits SET content=? WHERE operation=?", (old, operation))
+    with open_shelf(shelf.root) as owner:
+        assert namespace_operation(owner._handle, operation).state == "committed"
+        assert owner.drain_cleanup().pending == 0
+        assert owner.download(note.entry_id) == TIDE.encode()
+        assert owner.download(other.entry_id) == b"independent"
 
 
 def test_committed_ingestion_recovers_its_mirror_without_redispatch(tmp_path):
