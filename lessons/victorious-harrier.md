@@ -34,6 +34,11 @@ occurrences:
   ref: Two handles on one directory shelf disagreed after a committed removal. Pauses
     before dispatch, before installing the next store and during cleanup tested exact
     retries, a competing mutation and waiting readers through both handles.
+- date: '2026-12-19'
+  ref: After exchanging a mirror, a worker exit released its locks but left a publication
+    in progress. Try a store switch, same-entry reclamation without a switch, a source
+    edit and a parent move before the next owner resumes. Check an independent entry
+    and the original stage identity too.
 ---
 
 An ordinary pass can commit its file result before it considers pending rows. A test that covers each call alone cannot tell whether another caller can make that result disappear or skip an explicitly requested row check. Pause on both sides of the handoff. Check the original reply, the replay under the same operation ID and the outstanding work in each store. An explicit sweep must reveal a refusal even when a separate file receipt can be recovered.

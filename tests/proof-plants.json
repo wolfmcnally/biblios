@@ -209,6 +209,36 @@
       "with": "                        pass\n                    abort_reservation("
     }
   },
+  "pytest:project/tests/test_cleanup.py::test_disposal_keeps_interrupted_publication_resumable[exclusive]": {
+    "command": "./bin/test -n 0 'project/tests/test_cleanup.py::test_disposal_keeps_interrupted_publication_resumable[exclusive]' -q --tb=short",
+    "defect": "Allow cleanup to change the store when the queued publication has a new source.",
+    "expect": "DID NOT RAISE",
+    "plant": {
+      "path": "project/biblios/cleanup.py",
+      "replace": "    history._require_settled(binding, entries=None if proposed else pairs)",
+      "with": "    pass"
+    }
+  },
+  "pytest:project/tests/test_cleanup.py::test_disposal_keeps_interrupted_publication_resumable[other]": {
+    "command": "./bin/test -n 0 'project/tests/test_cleanup.py::test_disposal_keeps_interrupted_publication_resumable[other]' -q --tb=short",
+    "defect": "Admit a removal from a different branch of the shelf while indexing is unfinished.",
+    "expect": "DID NOT RAISE",
+    "plant": {
+      "path": "project/biblios/cleanup.py",
+      "replace": "    history._require_settled(binding, entries=None if proposed else pairs)",
+      "with": "    pass"
+    }
+  },
+  "pytest:project/tests/test_cleanup.py::test_disposal_keeps_interrupted_publication_resumable[shared]": {
+    "command": "./bin/test -n 0 'project/tests/test_cleanup.py::test_disposal_keeps_interrupted_publication_resumable[shared]' -q --tb=short",
+    "defect": "Ignore unfinished publication when the old bytes remain shared.",
+    "expect": "DID NOT RAISE",
+    "plant": {
+      "path": "project/biblios/cleanup.py",
+      "replace": "    history._require_settled(binding, entries=None if proposed else pairs)",
+      "with": "    pass"
+    }
+  },
   "pytest:project/tests/test_cleanup.py::test_embedding_stops_between_slices_and_before_a_physical_retry": {
     "command": "./bin/test -n 0 'project/tests/test_cleanup.py::test_embedding_stops_between_slices_and_before_a_physical_retry' -q",
     "defect": "Detach a physical embedding retry from the source currentness check.",
@@ -327,6 +357,16 @@
       "path": "project/biblios/cleanup.py",
       "replace": "    if request and _fingerprint(replace(request, expected_cas=original)) != fingerprint:",
       "with": "    if False:"
+    }
+  },
+  "pytest:project/tests/test_cleanup.py::test_unfinished_standalone_write_keeps_its_source_and_path": {
+    "command": "./bin/test -n 0 'project/tests/test_cleanup.py::test_unfinished_standalone_write_keeps_its_source_and_path' -q --tb=short",
+    "defect": "Allow ancestor relocation to skip the pending publication check.",
+    "expect": "DID NOT RAISE",
+    "plant": {
+      "path": "project/biblios/curation.py",
+      "replace": "    if request.kind not in (\"relocate\", \"replace-content\"):",
+      "with": "    if request.kind != \"replace-content\":"
     }
   },
   "pytest:project/tests/test_cli.py::test_a_keyed_reconcile_replays_before_provider_setup": {

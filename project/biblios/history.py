@@ -10,6 +10,7 @@ import hashlib
 import json
 import shutil
 import sqlite3
+from collections.abc import Collection
 from contextlib import closing
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
@@ -300,35 +301,31 @@ def _marker(binding: ShelfBinding) -> Path:
     return binding.palace_root / EXCISION_NAME
 
 
-def _refuse_selected_stages(binding: ShelfBinding, selected, contents, *, effect: str) -> None:
-    """Refuse ``stage-pending`` while a persisted stage belongs to a selected entry or
-    stages a selected source content: disposing one needs the caller's authenticated
-    cancellation, which no artefact here supplies."""
+def _require_settled(binding: ShelfBinding, *, entries: Collection[str] | None = None) -> None:
+    """A new store fences every stage. Same-store cleanup affects only its own entries."""
     from biblios.derived import VOLATILE_NAME
 
     volatile = binding.palace_root / VOLATILE_NAME
-    if not (selected or contents) or not volatile.is_file():
+    if volatile.is_file():
+        with closing(read_database(volatile)) as conn:
+            for (entry,) in conn.execute("SELECT entry_id FROM stages"):
+                if entries is None or entry in entries:
+                    raise ConsumerError("stage-pending", stage="history")
+
+
+def _check_recovery_stages(binding: ShelfBinding, selected, contents, pairs) -> None:
+    """An older writer could commit beside another stage. Never discard its evidence."""
+    from biblios.derived import VOLATILE_NAME
+
+    volatile = binding.palace_root / VOLATILE_NAME
+    if not volatile.is_file():
         return
     entries, sources = set(selected), set(contents)
     with closing(read_database(volatile)) as conn:
         for entry_id, canonical in conn.execute("SELECT entry_id, canonical FROM stages"):
             source = json.loads(bytes(canonical))["entry"]["source_cas_id"]
-            if entry_id in entries or source in sources:
-                raise ConsumerError("stage-pending", stage="history", effect=effect)
-
-
-def _refuse_obsolete_stages(binding: ShelfBinding, pairs) -> None:
-    """Reclaim a shared source only for the entry that stopped using it."""
-    from biblios.derived import VOLATILE_NAME
-
-    volatile = binding.palace_root / VOLATILE_NAME
-    if not pairs or not volatile.is_file():
-        return
-    with closing(read_database(volatile)) as conn:
-        for entry_id, canonical in conn.execute("SELECT entry_id,canonical FROM stages"):
-            source = json.loads(bytes(canonical))["entry"]["source_cas_id"]
-            if source in pairs.get(entry_id, ()):
-                raise ConsumerError("stage-pending", stage="history")
+            if entry_id in entries or source in sources or source in pairs.get(entry_id, ()):
+                raise ConsumerError("stage-pending", stage="history", effect="recovery-required")
 
 
 def _dispose_stores(binding: ShelfBinding, selected, contents) -> None:
@@ -1018,7 +1015,8 @@ def _disposition(binding: ShelfBinding, document: dict) -> tuple[str, ...]:
     the retained files a content selection kept (see :func:`_dispose_retained`)."""
     selected = document["entry_ids"]
     contents = document.get("content_ids", [])
-    _refuse_selected_stages(binding, selected, contents, effect="recovery-required")
+    pairs = document.get("pairs", {})
+    _check_recovery_stages(binding, selected, contents, pairs)
     from biblios.mirrors import retained_files, retention_directory
 
     for entry_id in selected:
@@ -1043,8 +1041,6 @@ def _disposition(binding: ShelfBinding, document: dict) -> tuple[str, ...]:
             )
         if records.exists():
             shutil.rmtree(records)
-    pairs = document.get("pairs", {})
-    _refuse_obsolete_stages(binding, pairs)
     recorded, expected = _recorded_by_content(
         binding, document.get("retained_entries", []), contents, pairs
     )
@@ -1243,11 +1239,7 @@ def excise(
         document["retained_entries"] = _content_entries(
             bound.binding, document["content_ids"], document["entry_ids"]
         )
-        # Fenced before any effect: a persisted stage of a selected entry is never left
-        # replayable beside disposed records, and is never cancelled implicitly.
-        _refuse_selected_stages(
-            bound.binding, document["entry_ids"], document["content_ids"], effect="none"
-        )
+        _require_settled(bound.binding)
         cleanup.preserve_creations(
             bound._shelf, request.selection.operation_ids, document["entry_ids"]
         )

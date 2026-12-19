@@ -9,7 +9,7 @@ from __future__ import annotations
 import hashlib
 import unicodedata
 import uuid
-from contextlib import nullcontext
+from contextlib import closing, nullcontext
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
@@ -25,12 +25,13 @@ from castle.namespace import (
 
 from biblios.config import DEFAULT_MAX_FILE_BYTES, Settings
 from biblios.control import CallControl, ConsumerError, Observation, observe
-from biblios.entries import DIRECTORY_METADATA, EntryMetadata
+from biblios.entries import DIRECTORY_METADATA, EntryMetadata, path_of
 
 if TYPE_CHECKING:
     from collections.abc import Callable
 
     from biblios.consumer import BoundShelf
+    from biblios.shelf import Shelf
 
 
 @dataclass(frozen=True, slots=True)
@@ -355,6 +356,51 @@ def compile_request(
     return mutation, sources, additions
 
 
+def protect_publication(shelf: Shelf, request: MutationRequest) -> None:
+    """Do not strand a standalone publication that has no cancellation authority."""
+    if request.kind not in ("relocate", "replace-content"):
+        return
+    from biblios.core import _parse_stage
+    from biblios.derived import read_volatile
+
+    queue = read_volatile(shelf.palace_store)
+    if queue is None:
+        return
+    args = request.args
+    target = args["entry_id"]
+    with closing(queue):
+        for entry, sha, canonical in queue.conn.execute(
+            "SELECT entry_id, stage_sha256, canonical FROM stages WHERE state='serving'"
+        ):
+            if request.kind == "replace-content" and entry != target:
+                continue
+            record = shelf._entry(entry)
+            if record is None:
+                continue
+            if request.kind == "relocate":
+                chain = shelf._chain(record)
+                prior = chain.get(target)
+                if prior is None or (prior.parent_id, prior.name) == (
+                    args["parent_id"],
+                    args["name"],
+                ):
+                    continue
+            stage = _parse_stage(bytes(canonical), sha)
+            if stage.authenticated or stage.entry.action == "remove":
+                continue
+            # A prior writer could already have changed this input. Let its owner
+            # restore it. Only refuse a change that would break a matching input.
+            if request.kind == "relocate":
+                if path_of(entry, chain, shelf._root_id) != stage.entry.path:
+                    continue
+            elif (
+                record.cas_id != stage.entry.source_cas_id
+                or record.cas_id == args["content"]["cas_id"]
+            ):
+                continue
+            raise ConsumerError("stage-pending", stage="curation")
+
+
 def creation_intents(kind: str, args: dict, live: dict) -> list[tuple[str, str, str, str | None]]:
     """Per entry ``(entry_id, role, cas_id, source_id)`` this call creates, replaces,
     copies or removes: the positive authority indexing later requires."""
@@ -418,6 +464,7 @@ def execute(
             if not replayed:
                 if handle.info().revision != request.expected_revision:
                     raise ConsumerError("namespace-revision-conflict", stage="curation")
+                protect_publication(bound._shelf, compiled)
                 live = bound._shelf._live()
                 if len(live) + additions > MAX_ENTRIES:
                     raise ConsumerError("inventory-limit", stage="curation")

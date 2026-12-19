@@ -595,12 +595,13 @@ class Shelf(TableAccess):
             request = MutationRequest(
                 self._namespace_id, self._cas, revision, operation_id or _uuid(), kind, args
             )
-            from biblios.curation import creation_intents
+            from biblios.curation import creation_intents, protect_publication
             from biblios.derived import VolatileStore
 
             if kind in ("delete-entry", "delete-subtree"):
                 return _mutation(cleanup.remove(self, request), args, replayed=False)
 
+            protect_publication(self, request)
             with closing(VolatileStore(self.palace_store)) as volatile:
                 _reserve_request(volatile, request)
                 intents = creation_intents(kind, args, self._live() if kind == "duplicate" else {})

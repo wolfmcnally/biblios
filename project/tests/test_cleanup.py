@@ -636,6 +636,107 @@ def test_owned_excision_recovers_from_the_saved_operation(tmp_path, monkeypatch)
             fixture.close()
 
 
+@pytest.mark.parametrize("case", ["exclusive", "shared", "other"])
+def test_disposal_keeps_interrupted_publication_resumable(tmp_path, monkeypatch, case):
+    """A store switch fences every stage. Shared versions can still lose their predecessor."""
+    from biblios import BoundShelf, mirrors, pending_stages
+
+    monkeypatch.setattr(cleanup, "wake", lambda shelf: None)
+    shelf, settings = make_shelf(tmp_path)
+    before = b"prior chapter"
+    with shelf:
+        entry = shelf.add("chapter.txt", before).entry_id
+        peer = shelf.add(
+            "kept.txt", before if case == "shared" else b"independent", allow_duplicate=True
+        ).entry_id
+        shelf.reconcile(settings, embedder=HashEmbedder())
+        shelf.update("chapter.txt", b"new chapter")
+        revision = shelf.revision
+        binding = shelf.local_binding()
+        rename = mirrors._rename
+
+        def stop(source, target, flag):
+            rename(source, target, flag)
+            if flag == "swap":
+                raise KeyboardInterrupt
+
+        with monkeypatch.context() as fault:
+            fault.setattr(mirrors, "_rename", stop)
+            with pytest.raises(KeyboardInterrupt):
+                shelf.reconcile(settings, embedder=HashEmbedder())
+
+    with open_shelf(shelf.root) as owner:
+        bound = BoundShelf(owner.local_binding(), owner)
+        (pending,) = pending_stages(bound).stages
+        assert pending.entry_id == entry and pending.serving
+        with pytest.raises(ConsumerError, match="stage-pending") as refused:
+            if case == "other":
+                owner.remove("kept.txt", operation_id="discard")
+            else:
+                owner.drain_cleanup()
+        assert refused.value.effect == "none"
+        assert owner.revision == revision and owner.local_binding() == binding
+        assert owner.download(peer) == (before if case == "shared" else b"independent")
+        assert pending_stages(bound).stages == (pending,)
+        embedder = HashEmbedder()
+        resumed = owner.reconcile(settings, embedder=embedder)
+        assert resumed.outcome(entry).stage_sha256 == pending.stage_sha256 and not embedder.calls
+        assert not pending_stages(bound).stages
+        if case == "other":
+            assert not owner.remove("kept.txt", operation_id="discard").replayed
+        assert not owner.drain_cleanup().pending
+        assert owner.download(entry) == b"new chapter"
+        assert b"new chapter" in owner.mirror_path(entry).read_bytes()
+        assert not mirrors.retained_files(owner.mirror_root, entry)
+        assert owner.verify().ok
+
+
+def test_unfinished_standalone_write_keeps_its_source_and_path(tmp_path, monkeypatch):
+    """A standalone serving stage cannot be cancelled when its inputs go away."""
+    import palace.index
+
+    from biblios import BoundShelf, pending_stages
+
+    shelf, settings = make_shelf(tmp_path)
+    with shelf:
+        shelf.mkdir("parent")
+        shelf.mkdir("elsewhere")
+        entry = shelf.add("parent/file.txt", b"current").entry_id
+
+        def fail(**kwargs):
+            raise palace.index.IndexError("storage interrupted")
+
+        with monkeypatch.context() as fault:
+            fault.setattr(palace.index, "commit_plan", fail)
+            result = shelf.reconcile(settings, embedder=HashEmbedder())
+            assert result.outcome(entry).code == "publication-failed"
+
+    with open_shelf(shelf.root) as owner:
+        bound = BoundShelf(owner.local_binding(), owner)
+        (pending,) = pending_stages(bound).stages
+        assert pending.serving
+        peer = owner.add("other.txt", b"independent")
+        owner.rename("other.txt", "sibling.txt")
+        revision = owner.revision
+        change = CurationRequest(identifier(), revision, ReplaceContent(entry, b"later"))
+        with pytest.raises(ConsumerError, match="stage-pending"):
+            bound.curate(change)
+        with pytest.raises(ConsumerError, match="stage-pending"):
+            owner.move("parent", "elsewhere/parent", operation_id="later")
+        assert bound.operation(change.operation_id).state == "unknown"
+        assert owner.revision == revision and owner.download(entry) == b"current"
+        assert owner.download(peer.entry_id) == b"independent"
+        embedder = HashEmbedder()
+        report = owner.reconcile(settings, entry_ids=(entry,), embedder=embedder)
+        assert report.outcome(entry).stage_sha256 == pending.stage_sha256 and not embedder.calls
+        assert not bound.curate(change).replayed and bound.curate(change).replayed
+        owner.move("parent", "elsewhere/parent", operation_id="later")
+        assert (
+            owner.download(entry) == b"later"
+            and owner.path_of(entry) == "elsewhere/parent/file.txt"
+        )
+
+
 def _interrupt_input(directory, step):
     from pathlib import Path
 

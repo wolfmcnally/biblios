@@ -1105,8 +1105,7 @@ def _batch(
         raise ConsumerError("historical-members-retained", stage="history")
     contents = selection.get("content_ids", [])
     binding = shelf.local_binding()
-    history._refuse_selected_stages(binding, selected, contents, effect="none")
-    history._refuse_obsolete_stages(binding, pairs)
+    history._require_settled(binding, entries=None if proposed else pairs)
     retiring = set(selection.get("operation_ids", []))
     records = receipts(shelf, sorted(retiring))
     imports = {operation for operation, kind, *_ in records if kind == "import-folder"}
