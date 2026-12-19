@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 from dataclasses import replace
 
@@ -244,6 +245,20 @@ def test_interrupted_first_excision_blocks_directory_until_explicit_recovery(tmp
 
         def interrupted(*args):
             settle(*args)
+            # A 1.0.2 pending marker carries no local recovery authority.
+            marker = layout.palace_root / "consumer-excision.json"
+            legacy = json.loads(marker.read_text())
+            for key in (
+                "expected",
+                "local_digest",
+                "namespace",
+                "predecessor",
+                "previous",
+                "revision",
+                "shelf",
+            ):
+                legacy.pop(key, None)
+            marker.write_text(json.dumps(legacy))
             raise OSError("stopped after recording the successor")
 
         with monkeypatch.context() as patch:
@@ -392,3 +407,158 @@ def test_embedding_stops_between_slices_and_before_a_physical_retry(tmp_path, mo
             (),
             b"# Weather\n\nSnow.",
         ), "a retired embedding batch was sent or published"
+
+
+def test_owned_excision_recovers_from_the_saved_operation(tmp_path, monkeypatch):
+    """An owner can die on either side of Castle, even on the very first cutover."""
+    for side in ("before", "after", "recorded"):
+        fixture = consumer_fixture(tmp_path / side)
+        try:
+            bound = fixture.reopen()
+            layout = bound.binding
+            entry = bound.curate(fixture.request()).mutation.affected_entry_ids[0]
+            selection = history.ExcisionSelection((bound.resolve(entry).cas_id,), (entry,))
+            request = bound.preview_excision(
+                history.ExcisionRequest(
+                    identifier(), bound.view.revision, selection, (), layout.root / "next"
+                )
+            ).request
+            execute = history.execute_namespace
+
+            def lost(*args):
+                if side == "after":
+                    execute(*args)
+                raise OSError("lost reply")
+
+            settle = cleanup.external
+
+            def interrupted(*args):
+                settle(*args)
+                raise OSError("stopped after recording the successor")
+
+            with monkeypatch.context() as patch:
+                if side == "recorded":
+                    patch.setattr(cleanup, "external", interrupted)
+                else:
+                    patch.setattr(history, "execute_namespace", lost)
+                try:
+                    bound.excise(request)
+                except ConsumerError as error:
+                    assert error.effect == (
+                        "recovery-required" if side == "recorded" else "uncertain"
+                    )
+                else:
+                    raise AssertionError("lost reply reported success")
+            fixture.close()
+            with open_shelf(layout.root) as current:
+                if side == "before":
+                    assert current.download(entry) == b"fixture body"
+                    assert current.revision == request.expected_revision
+                else:
+                    assert (current.castle_root, current.ls(), current.revision) == (
+                        request.successor_root,
+                        [],
+                        request.expected_revision + 1,
+                    ), "recovery lost the committed successor"
+        finally:
+            fixture.close()
+
+
+def _interrupt_remove(root, stop):
+    from castle import namespace_excision
+
+    def exit_now(*args, **kwargs):
+        os._exit(77)
+
+    def after(call):
+        def interrupted(*args, **kwargs):
+            call(*args, **kwargs)
+            exit_now()
+
+        return interrupted
+
+    if stop == "before":
+        cleanup.execute_cleanup = exit_now
+    elif stop == "retired":
+        namespace_excision._cas_transition = after(namespace_excision._cas_transition)
+    elif stop == "cleanup":
+        history.delete_path = after(history.delete_path)
+    elif stop == "reply":
+        cleanup._complete = after(cleanup._complete)
+    with open_shelf(root) as shelf:
+        shelf.remove("selected.txt", operation_id="one-request")
+
+
+def test_directory_delete_survives_process_death(tmp_path):
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    for stop in ("before", "retired", "cleanup", "reply"):
+        shelf, settings = make_shelf(tmp_path / stop)
+        secret = b"selective-disposal-unique"
+        with shelf:
+            removed = shelf.add("selected.txt", secret)
+            kept = shelf.add("kept.txt", b"surviving lighthouse")
+            shelf.reconcile(settings, embedder=HashEmbedder())
+            revision = shelf.revision
+        child = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "from tests.test_cleanup import _interrupt_remove; import sys; "
+                "_interrupt_remove(*sys.argv[1:])",
+                str(shelf.root),
+                stop,
+            ],
+            env=dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1])),
+            timeout=30,
+        )
+        assert child.returncode == 77, f"missed interruption at {stop}"
+        with open_shelf(shelf.root) as owner:
+            assert owner.download(kept.entry_id) == b"surviving lighthouse"
+            if stop == "before":
+                assert owner.download(removed.entry_id) == secret and owner.revision == revision
+                continue
+            assert [e.entry_id for e in owner.files()] == [kept.entry_id]
+            assert not any(
+                secret in file.read_bytes() for file in shelf.root.rglob("*") if file.is_file()
+            ), "managed payload survived recovery"
+            owner.add("selected.txt", b"new independent file")
+            replay = owner.remove("selected.txt", operation_id="one-request")
+            assert replay.replayed and replay.revision_after == revision + 1, (
+                "lost reply caused a second delete"
+            )
+            assert owner.download(owner.stat("selected.txt").entry_id) == b"new independent file"
+
+
+def test_delete_serializes_retry_and_invalidates_open_listing(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    shelf, _ = make_shelf(tmp_path)
+    with shelf, ThreadPoolExecutor(max_workers=2) as workers:
+        shelf.mkdir("folder")
+        shelf.add("folder/a.txt", b"first")
+        shelf.add("folder/b.txt", b"second")
+        listing = shelf.files()
+        next(listing)
+        resolved, release = Event(), Event()
+        original = shelf._record
+
+        def pause(path):
+            entry = original(path)
+            if not resolved.is_set():
+                resolved.set()
+                assert release.wait(10)
+            return entry
+
+        monkeypatch.setattr(shelf, "_record", pause)
+        first = workers.submit(shelf.remove, "folder", operation_id="same")
+        assert resolved.wait(10)
+        retry = workers.submit(shelf.remove, "folder", operation_id="same")
+        release.set()
+        results = first.result(), retry.result()
+        assert [item.replayed for item in results] == [False, True]
+        assert results[0].revision_after == results[1].revision_after
+        assert list(listing) == [], "a paused listing returned an excised child"

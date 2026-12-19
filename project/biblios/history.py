@@ -36,7 +36,13 @@ from palace.index.core import delete_path
 from palace.writer_lock import writer_lock
 
 from biblios.binding import ShelfBinding
-from biblios.control import CallControl, ConsumerError, save_checkpoint
+from biblios.control import (
+    CallControl,
+    ConsumerError,
+    durable_writes,
+    save_checkpoint,
+    sync_directory,
+)
 
 if TYPE_CHECKING:
     from biblios.consumer import BoundShelf
@@ -792,7 +798,20 @@ def _finish(binding: ShelfBinding, document: dict, epoch_id: str):
         save_checkpoint(_marker(binding), dict(document, kept=list(kept)), stage="history")
     _redact_ledgers(binding, selected)
     residue = _residue(binding, selected, contents)
+    if any(count for _, count in residue):
+        raise ConsumerError("disposal-incomplete", stage="history", effect="recovery-required")
     _scrub_identifiers(binding, selected, contents, document.get("receipts", ()))
+    from biblios.mirrors import _RETENTIONS
+
+    # No successful cleanup receipt may outrun the unlinks it certifies.
+    for directory in (
+        binding.mirror_root,
+        binding.scratch_root,
+        binding.palace_root / _RETENTIONS,
+        binding.palace_root,
+    ):
+        if directory.exists():
+            sync_directory(directory)
     if "cutover" not in document:
         from biblios import cleanup
 
@@ -810,6 +829,7 @@ def _finish(binding: ShelfBinding, document: dict, epoch_id: str):
 
 def _compact(conn: sqlite3.Connection) -> None:
     """No selected bytes may survive in a write-ahead log or in free pages."""
+    durable_writes(conn)
     conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
     if conn.execute("PRAGMA journal_mode=DELETE").fetchone()[0] != "delete":
         raise ConsumerError("checkpoint-failed", stage="history", effect="recovery-required")
@@ -885,6 +905,7 @@ def _dispose_retained(binding: ShelfBinding, entries, contents) -> tuple[str, ..
                 kept.append(name)
             except FileExistsError:
                 kept.append(claim.name)
+        sync_directory(records)
     return tuple(sorted(kept))
 
 
@@ -925,6 +946,7 @@ def _retire_index(binding: ShelfBinding, files, *, tables=(), rows=()) -> None:
     if database.is_file():
         connection = sqlite3.connect(database)
         try:
+            durable_writes(connection)
             connection.enable_load_extension(True)
             sqlite_vec.load(connection)
             connection.enable_load_extension(False)
@@ -1171,12 +1193,25 @@ def excise(
         )
         # A local directory must also find the successor of its first
         # explicit purge, even if no ordinary replacement ran before it.
-        if cleanup._custody(bound._shelf) is None:
+        local = cleanup._custody(bound._shelf) is None
+        if local:
             cleanup.enable(bound._shelf)
         if bound._shelf.manifest.schema == cleanup.MANAGED_SCHEMA:
             document["removed_entries"] = sorted(proposed.entry_ids)
             document["receipts"] = cleanup.receipts(bound._shelf, request.selection.operation_ids)
         previous = _marker(bound.binding).read_bytes() if _marker(bound.binding).exists() else None
+        if local and successor.castle_root.parent == bound.binding.root:
+            # Only the local owner can delegate recovery to directory open.
+            # The marker is a cleanup recipe. Castle alone decides the outcome.
+            document.update(
+                predecessor=bound.binding.castle_root.name,
+                expected=asdict(bound.binding.expected_cas),
+                namespace=bound.binding.namespace_id,
+                shelf=bound.binding.shelf_id,
+                revision=request.expected_revision,
+                previous=json.loads(previous) if previous else None,
+            )
+            document["local_digest"] = cleanup.recipe_digest(document)
         save_checkpoint(_marker(bound.binding), document, stage="history")
         try:
             result = execute_namespace(
@@ -1190,17 +1225,20 @@ def excise(
             )
         except NamespaceError as error:
             if error.effect == "none":
-                if previous is None:
-                    _marker(bound.binding).unlink()
-                else:
-                    save_checkpoint(_marker(bound.binding), json.loads(previous), stage="history")
+                cleanup.restore_marker(
+                    _marker(bound.binding), json.loads(previous) if previous else None
+                )
+            else:
+                bound._close_after_excision()
             raise ConsumerError(error.code, stage="history", effect=error.effect) from error
-        except Exception as error:
+        except BaseException as error:
+            bound._close_after_excision()
+            if not isinstance(error, Exception):
+                raise
             raise ConsumerError(
                 "excision-outcome-unknown", stage="history", effect="uncertain"
             ) from error
-        bound._closed = True
-        bound._shelf.close()
+        bound._close_after_excision()
         try:
             kept, residue = _finish(bound.binding, document, result.cas_binding.epoch_id)
         except Exception as error:
@@ -1234,7 +1272,20 @@ def recover_excision(
             or document["successor_root"] != str(request.successor_root)
         ):
             raise ConsumerError("recovery-binding-mismatch", stage="history")
+        from biblios import cleanup
+
+        cleanup._fixed_paths(binding.root, binding.palace_root)
         with writer_lock(binding.palace_root, operation="consumer excision recovery"):
+            if document != json.loads(_marker(binding).read_text()):
+                raise ConsumerError("recovery-binding-mismatch", stage="history")
+            if (
+                "local_digest" in document
+                and cleanup.recipe_digest(document) != document["local_digest"]
+            ):
+                raise ConsumerError("recovery-binding-mismatch", stage="history")
+            cleanup._check_artifacts(binding)
+            cleanup._check_tree(successor.castle_root)
+            cleanup._ready(binding.palace_root, binding.mirror_root)
             result = recover_namespace(
                 binding.namespace_root,
                 binding.castle_root,

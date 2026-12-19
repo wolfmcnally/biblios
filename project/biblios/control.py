@@ -9,6 +9,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import sqlite3
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -212,6 +213,33 @@ class CallControl:
                 raise ConsumerError("cancelled", stage=stage, effect=effect)
 
 
+def durable_writes(conn: sqlite3.Connection) -> None:
+    """Match the namespace writer's durability settings on every write connection."""
+    conn.execute("PRAGMA synchronous=EXTRA")
+    conn.execute("PRAGMA fullfsync=ON")
+    if conn.execute("PRAGMA synchronous").fetchone() != (3,) or conn.execute(
+        "PRAGMA fullfsync"
+    ).fetchone() != (1,):
+        raise ConsumerError("durability-unavailable", stage="binding", effect="recovery-required")
+
+
+def stage_text(path: Path, text: str) -> None:
+    """Flush staged text before the caller publishes its final name."""
+    with path.open("x", encoding="utf-8") as stream:
+        stream.write(text)
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
+def sync_directory(directory: Path) -> None:
+    """Persist a rename or unlink before allowing its recovery record to disappear."""
+    descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        os.fsync(descriptor)
+    finally:
+        os.close(descriptor)
+
+
 def save_checkpoint(
     file: Path, document: dict, *, stage: Stage, max_bytes: int | None = None
 ) -> None:
@@ -242,11 +270,7 @@ def save_checkpoint(
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary, file)
-        descriptor = os.open(file.parent, os.O_RDONLY)
-        try:
-            os.fsync(descriptor)
-        finally:
-            os.close(descriptor)
+        sync_directory(file.parent)
     except Exception as error:
         raise ConsumerError(
             "checkpoint-write-failed", stage=stage, effect="recovery-required"

@@ -211,7 +211,13 @@ class TableAccess:
                 result = cleanup.erase_row(shelf, request)
             else:
                 result = source.write(shelf._handle, request)
-            row_index.notify(shelf, result)
+            try:
+                row_index.notify(shelf, result)
+            except Exception as error:
+                # A wakeup cannot change Castle's durable row receipt.
+                raise ConsumerError(
+                    "completion-unavailable", stage="index", effect="namespace-committed"
+                ) from error
             return _receipt(shelf, result)
 
 

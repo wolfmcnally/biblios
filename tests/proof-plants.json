@@ -29,6 +29,26 @@
       "with": "        pass"
     }
   },
+  "pytest:project/tests/test_cleanup.py::test_delete_serializes_retry_and_invalidates_open_listing": {
+    "command": "./bin/test -n 0 'project/tests/test_cleanup.py::test_delete_serializes_retry_and_invalidates_open_listing' -q --tb=short",
+    "defect": "Keep the original child listing across a committed deletion.",
+    "expect": "a paused listing returned an excised child",
+    "plant": {
+      "path": "project/biblios/shelf.py",
+      "replace": "if revision != self.revision:",
+      "with": "if False:"
+    }
+  },
+  "pytest:project/tests/test_cleanup.py::test_directory_delete_survives_process_death": {
+    "command": "./bin/test -n 0 'project/tests/test_cleanup.py::test_directory_delete_survives_process_death' -q --tb=short",
+    "defect": "Forget that a retired directory request already committed.",
+    "expect": "lost reply caused a second delete",
+    "plant": {
+      "path": "project/biblios/shelf.py",
+      "replace": "request_id, result.kind, \"\", (), result.revision_before, result.revision_after, True",
+      "with": "request_id, result.kind, \"\", (), result.revision_before, result.revision_after, False"
+    }
+  },
   "pytest:project/tests/test_cleanup.py::test_embedding_stops_between_slices_and_before_a_physical_retry": {
     "command": "./bin/test -n 0 'project/tests/test_cleanup.py::test_embedding_stops_between_slices_and_before_a_physical_retry' -q",
     "defect": "Detach a physical embedding retry from the source currentness check.",
@@ -87,6 +107,16 @@
       "path": "project/biblios/search.py",
       "replace": "            return any(check.stale() for check in checks.values())",
       "with": "            return False"
+    }
+  },
+  "pytest:project/tests/test_cleanup.py::test_owned_excision_recovers_from_the_saved_operation": {
+    "command": "./bin/test -n 0 'project/tests/test_cleanup.py::test_owned_excision_recovers_from_the_saved_operation' -q --tb=short",
+    "defect": "Ignore a pending locally owned recovery recipe on directory admission.",
+    "expect": "derived-recovery-required",
+    "plant": {
+      "path": "project/biblios/cleanup.py",
+      "replace": "if recipe_digest(doc) != doc[\"local_digest\"]:",
+      "with": "if True:\n            return\n        if recipe_digest(doc) != doc[\"local_digest\"]:"
     }
   },
   "pytest:project/tests/test_cleanup.py::test_rejected_write_does_not_retain_the_old_contents": {
@@ -550,6 +580,16 @@
       "path": "project/biblios/row_index.py",
       "replace": "        return job, i + 1, len(parts)",
       "with": "        return job, 1, len(parts)"
+    }
+  },
+  "pytest:project/tests/test_tables.py::test_pending_attachment_release_blocks_access_until_recovered": {
+    "command": "./bin/test -n 0 'project/tests/test_tables.py::test_pending_attachment_release_blocks_access_until_recovered' -q --tb=short",
+    "defect": "Resume service after a conflicting attachment disposal.",
+    "expect": "committed erasure exposed the last attachment",
+    "plant": {
+      "path": "project/biblios/cleanup.py",
+      "replace": "                # Never return a facade that could download one during disposal.\n                raise _recovery() from error",
+      "with": "                return"
     }
   },
   "pytest:project/tests/test_tables.py::test_portable_seal_covers_unindexed_cells": {

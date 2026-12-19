@@ -36,7 +36,14 @@ from castle.namespace_excision import execute_cleanup, propose_cleanup
 from castle.store_state import StoreIdentity
 from palace.writer_lock import WriterLockTimeout, writer_lock
 
-from biblios.control import CallControl, ConsumerError, Stage, save_checkpoint
+from biblios.control import (
+    CallControl,
+    ConsumerError,
+    Stage,
+    durable_writes,
+    save_checkpoint,
+    sync_directory,
+)
 from biblios.errors import BibliosError
 
 if TYPE_CHECKING:
@@ -91,7 +98,7 @@ def ledger(
         with closing(sqlite3.connect(file.as_uri() + "?mode=" + mode, uri=True, timeout=1)) as db:
             if write or create:
                 db.execute("PRAGMA secure_delete=ON")
-                db.execute("PRAGMA synchronous=FULL")
+                durable_writes(db)
             with db:
                 yield db
     except sqlite3.Error as error:
@@ -703,6 +710,7 @@ def _finish_erasure(shelf: Shelf, intent) -> None:
                 raise _recovery()
         history._retire_index(shelf.local_binding(), [], rows=[row_index.path(tid, key)])
         (shelf.palace_store / "consumer-readable.json").unlink(missing_ok=True)
+        sync_directory(shelf.palace_store)
     with ledger(shelf.root, write=True) as db:
         if receipt is not None:
             db.execute("DELETE FROM row_state WHERE tid=? AND key=?", (tid, key))
@@ -937,7 +945,7 @@ def status_pending(shelf: Shelf) -> bool:
 def _complete(shelf: Shelf, doc: dict) -> None:
     from biblios.history import _finish
 
-    if doc["cutover"]:
+    if doc.get("cutover", True):
         result = namespace_operation(shelf._handle, doc["operation_id"])
         if (
             result.state != "retired"
@@ -948,10 +956,14 @@ def _complete(shelf: Shelf, doc: dict) -> None:
         ):
             raise _recovery()
     binding = shelf.local_binding()
-    _, residue = _finish(binding, doc, shelf._cas.epoch_id)
+    if "local_digest" in doc:
+        # Explicit disposition updates the owner ledger itself, using the
+        # predecessor path even when the successor was already recorded.
+        original = replace(binding, castle_root=_location(shelf.root, doc["predecessor"]))
+        _finish(original, doc, shelf._cas.epoch_id)
+        return
+    _finish(binding, doc, shelf._cas.epoch_id)
     _check_artifacts(binding)
-    if any(count for _, count in residue):
-        raise _recovery()
     # A completed caller transition belongs to its original epoch. A later
     # authorized local cutover supersedes that marker, never a pending one.
     marker = shelf.palace_store / "consumer-excision.json"
@@ -960,6 +972,7 @@ def _complete(shelf: Shelf, doc: dict) -> None:
         if record["state"] != "complete" or record["epoch_id"] != doc["expected"]["epoch_id"]:
             raise _recovery()
         marker.unlink()
+        sync_directory(marker.parent)
     with ledger(shelf.root, write=True) as db:
         if _state(db, shelf.shelf_id)[2] != doc:
             raise _recovery()
@@ -1004,6 +1017,20 @@ def remove(shelf: Shelf, request: MutationRequest) -> MutationResult:
             return result
 
 
+def recipe_digest(document: dict) -> str:
+    """Detect damage to the immutable part of a local disposition recipe."""
+    frozen = {k: v for k, v in document.items() if k not in {"local_digest", "kept"}}
+    return hashlib.sha256(canonical_bytes(frozen)).hexdigest()
+
+
+def restore_marker(path: Path, previous: dict | None) -> None:
+    if previous is not None:
+        save_checkpoint(path, previous, stage="history")
+        return
+    path.unlink()
+    sync_directory(path.parent)
+
+
 def recover(root: Path, manifest: ShelfManifest) -> None:
     """Resume only the exact locally authorized transition. Never guess a root."""
     from biblios.shelf import NAMESPACE_DIR, NAMESPACE_LOCK, Shelf
@@ -1014,35 +1041,59 @@ def recover(root: Path, manifest: ShelfManifest) -> None:
     # transaction before the first read. A sealed reader must never do so.
     with ledger(root, write=manifest.mode == "dynamic") as db:
         namespace, leaf, doc = _state(db, manifest.shelf_id)
-    if not doc:
-        return
-    if (
-        manifest.mode != "dynamic"
-        or doc["predecessor"] != leaf
-        or (doc["namespace"] != namespace or doc["shelf"] != manifest.shelf_id)
+    marker = root / "palace" / "consumer-excision.json"
+    explicit = doc is None
+    if explicit:
+        if manifest.mode != "dynamic" or not marker.exists():
+            return
+        _check_path(marker)
+        try:
+            doc = json.loads(marker.read_text())
+        except (OSError, ValueError) as error:
+            raise _recovery() from error
+        if not isinstance(doc, dict):
+            raise _recovery()
+        if doc.get("state") != "pending" or "local_digest" not in doc:
+            return
+        if recipe_digest(doc) != doc["local_digest"]:
+            raise _recovery()
+        successor = Path(doc["successor_root"])
+        if successor.parent != root or leaf not in {doc["predecessor"], successor.name}:
+            raise _recovery()
+    else:
+        if doc["predecessor"] != leaf or "local_digest" in doc:
+            raise _recovery()
+        successor = root / ("castle-" + doc["operation_id"])
+    if manifest.mode != "dynamic" or (
+        doc["namespace"] != namespace or doc["shelf"] != manifest.shelf_id
     ):
         raise _recovery()
     ns = root / NAMESPACE_DIR
     lock = root / NAMESPACE_LOCK
-    predecessor = _location(root, leaf)
+    predecessor = _location(root, doc["predecessor"])
+    cutover = explicit or doc["cutover"]
     expected = StoreIdentity(**doc["expected"])
     token = doc["operation_id"]
     with writer(root):
         for store in (ns, predecessor, root / "palace", root / "mirror", root / "scratch"):
             _check_tree(store)
-        if doc["cutover"]:
-            _check_tree(_location(root, "castle-" + token))
+        if cutover:
+            if successor != _location(root, successor.name):
+                raise _recovery()
+            _check_tree(successor)
         _ready(root / "palace", root / "mirror")
         with ledger(root) as db:
-            if _state(db, manifest.shelf_id) != (namespace, leaf, doc):
+            if _state(db, manifest.shelf_id) != (namespace, leaf, None if explicit else doc):
                 raise _recovery()
+        if explicit and json.loads(marker.read_text()) != doc:
+            raise _recovery()
         # Ordinary admission can prove the process stopped before Castle
         # reserved the operation. A refusal is never evidence of that fact.
         original = None
         try:
             original = open_namespace(ns, predecessor, LocalSession(ns, predecessor, lock))
         except NamespaceError:
-            if not doc["cutover"]:
+            if not cutover:
                 raise _recovery() from None
         if original is not None:
             with Shelf(root, manifest, original) as shelf:
@@ -1052,15 +1103,20 @@ def recover(root: Path, manifest: ShelfManifest) -> None:
                     or shelf.revision != doc["revision"]
                 ):
                     raise _recovery()
-                if not doc["cutover"]:
+                if not cutover:
                     _complete(shelf, doc)
-                elif namespace_operation(original, token).state == "unknown":
-                    with ledger(root, write=True) as db:
-                        db.execute("UPDATE owner SET intent=NULL")
+                elif (
+                    leaf == predecessor.name
+                    and namespace_operation(original, token).state == "unknown"
+                ):
+                    if explicit:
+                        restore_marker(marker, doc["previous"])
+                    else:
+                        with ledger(root, write=True) as db:
+                            db.execute("UPDATE owner SET intent=NULL")
                 else:
                     raise _recovery()
                 return
-        successor = _location(root, "castle-" + token)
         result = recover_namespace(
             ns,
             predecessor,
@@ -1175,17 +1231,9 @@ def resume(shelf: Shelf) -> None:
                     _local(shelf, exclusive=True)
                     _finish_erasure(shelf, intent)
             except (ConsumerError, NamespaceError) as error:
-                # A known conflict after commit leaves a visible unresolved
-                # release. Only an owned writer can repair it and retry the drain.
-                if (
-                    error.effect != "none"
-                    or _custody(shelf)
-                    or shelf._closed
-                    or not source.released_files(shelf._handle, intent[0])
-                ):
-                    raise
-                with ledger(shelf.root, write=True) as db:
-                    db.execute("UPDATE owner SET failure=?", (error.code,))
+                # The row receipt has already released the last-owned attachments.
+                # Never return a facade that could download one during disposal.
+                raise _recovery() from error
         if status(shelf).pending:
             wake(shelf)
 

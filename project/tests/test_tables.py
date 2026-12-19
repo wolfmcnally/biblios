@@ -607,3 +607,30 @@ def test_a_refused_sweep_leaves_the_request_available(tmp_path):
             False,
             "indexed",
         ), "a refused sweep consumed its only file receipt"
+
+
+def test_pending_attachment_release_blocks_access_until_recovered(tmp_path, monkeypatch):
+    """A row receipt commits erasure even if disposal subsequently refuses."""
+    shelf, _ = make_shelf(tmp_path)
+    with shelf:
+        table = _messages(shelf)
+        file = _file(shelf, "private.txt", b"private attachment")
+        row = table.insert({"body": "private"}, attachments=(file,))
+        op = identifier()
+
+        def conflict(*args):
+            raise ConsumerError("namespace-dependency-conflict", stage="history")
+
+        with monkeypatch.context() as fault:
+            fault.setattr(cleanup, "_finish_erasure", conflict)
+            assert _code(lambda: table.delete(row.row_id, if_version=1, operation_id=op)) == (
+                "cleanup-recovery-required"
+            )
+            try:
+                with open_shelf(shelf.root) as unfinished:
+                    exposed = unfinished.download(file.entry_id)
+            except ConsumerError as error:
+                exposed = error.effect
+            assert exposed == "recovery-required", "committed erasure exposed the last attachment"
+    with open_shelf(shelf.root) as recovered:
+        assert recovered.row_operation(op).redacted and not list(recovered.files())

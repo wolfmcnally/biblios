@@ -34,6 +34,7 @@ from biblios.control import (
     CallControl,
     ConsumerError,
     controlled,
+    durable_writes,
     provider_outcome,
     provider_throttled,
 )
@@ -833,19 +834,17 @@ class _Castle:
 
 
 def mark_dirty(bound: BoundShelf, entry_ids: Sequence[str], *, source: str) -> int:
-    """Record that these entries may have changed; the one marking interface.
-
-    Writes volatile rows only, never takes the writer lock or the namespace mutex, and
-    returns the highest mark sequence written.
-    """
-    bound._admit(write=True)
-    if not entry_ids:
-        return 0
-    if not isinstance(source, str) or not source or len(source) > 64:
-        raise ConsumerError("request-invalid", stage="index")
-    volatile = VolatileStore(bound.binding.palace_root)
-    with closing(volatile.conn):
-        return volatile.mark_dirty(list(entry_ids), source=source)
+    """Queue only live entries, serialized with removal and its identifier scrub."""
+    with bound._shelf._mutex:
+        bound._admit(write=True)
+        if not isinstance(source, str) or not source or len(source) > 64:
+            raise ConsumerError("request-invalid", stage="index")
+        live = [key for key in entry_ids if bound._shelf._entry(key) is not None]
+        if not live:
+            return 0
+        volatile = VolatileStore(bound.binding.palace_root)
+        with closing(volatile.conn):
+            return volatile.mark_dirty(live, source=source)
 
 
 def grant_first_ingestion(
@@ -5141,6 +5140,7 @@ def _open_index(shelf, root: Path, identity: EmbeddingIdentity):
         sqlite_vec.load(conn)
         conn.enable_load_extension(False)
         init_db(conn, store=root)
+        durable_writes(conn)
         assert_identity(conn, identity)
     except BaseException:
         conn.close()

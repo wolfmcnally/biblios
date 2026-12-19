@@ -11,7 +11,7 @@ import json
 import math
 import sqlite3
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import ExitStack, closing, contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import replace
 from threading import Lock
 from typing import TYPE_CHECKING, TypeVar
@@ -31,6 +31,7 @@ from biblios.control import (
     Observation,
     ShelfView,
     Stage,
+    durable_writes,
     provider_outcome,
 )
 from biblios.curation import (
@@ -141,7 +142,9 @@ class BoundShelf(TableAccess):
             except WriterLockTimeout as error:
                 # Chained: the timeout says which lock and holder the caller waited on.
                 raise ConsumerError("writer-busy", stage=stage) from error
-            # Only admission errors above are effect-free; body failures are not.
+            # The previous writer could have retired this facade while we waited.
+            with locked(self._shelf, control, stage):
+                self._admit(write=True, recover=recover)
             yield
 
     def _admit(self, *, write: bool = False, recover: bool = False) -> ShelfView:
@@ -368,6 +371,11 @@ class BoundShelf(TableAccess):
 
         return preview(self, request)
 
+    def _close_after_excision(self) -> None:
+        """Invalidate the active call's facade even when its reply was lost."""
+        self._closed = True
+        self._shelf.close()
+
     def excise(
         self,
         request: ExcisionRequest,
@@ -552,6 +560,7 @@ class BoundShelf(TableAccess):
                     conn.enable_load_extension(True)
                     sqlite_vec.load(conn)
                     conn.enable_load_extension(False)
+                    durable_writes(conn)
                     write(conn)
                 finally:
                     conn.close()
@@ -589,13 +598,7 @@ class BoundShelf(TableAccess):
         observations themselves go back to a write-grade call in its request."""
         if not observations or self.binding.access != "read-write":
             return
-        from biblios.derived import VolatileStore
-
-        volatile = VolatileStore(self.binding.palace_root)
-        with closing(volatile.conn):
-            volatile.mark_dirty(
-                sorted({item.entry_id for item in observations}), source="read-observation"
-            )
+        self.mark_dirty(sorted({item.entry_id for item in observations}), source="read-observation")
 
     def bring_current(
         self,

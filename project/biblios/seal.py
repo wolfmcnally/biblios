@@ -20,6 +20,7 @@ from __future__ import annotations
 import hashlib
 import os
 import sqlite3
+import uuid
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -28,6 +29,7 @@ from typing import Any
 from castle.namespace import NamespaceError, SnapshotRecord, open_namespace
 
 from biblios import cleanup, row_index
+from biblios.control import stage_text, sync_directory
 from biblios.errors import BibliosError, IndexLagError
 from biblios.progress import (
     diagnose,
@@ -183,14 +185,16 @@ def _transition(shelf: Shelf) -> SealRecord:
     snapshot, sealed_revision = shelf._snapshot()
     manifest_path = shelf.root / MANIFEST_NAME
     record_path = shelf.root / SEAL_NAME
-    staged_manifest = manifest_path.with_name(manifest_path.name + ".tmp")
-    staged_record = record_path.with_name(record_path.name + ".tmp")
+    # An interrupted prior generation may have left its own unpublished files.
+    suffix = f".{uuid.uuid4()}.tmp"
+    staged_manifest = manifest_path.with_name(manifest_path.name + suffix)
+    staged_record = record_path.with_name(record_path.name + suffix)
     try:
         write_watermark(shelf, sealed_revision)
         for db in _stores(shelf.root):
             _set_journal(db, "delete")
         manifest = replace(shelf.manifest, mode="sealed", generation=shelf.manifest.generation + 1)
-        staged_manifest.write_text(manifest.dumps())
+        stage_text(staged_manifest, manifest.dumps())
         schema = _MANAGED_SEAL if manifest.schema == cleanup.MANAGED_SCHEMA else SEAL_SCHEMA
         if shelf._table_store:
             schema = _TABLE_SEAL
@@ -206,7 +210,7 @@ def _transition(shelf: Shelf) -> SealRecord:
             digests=digests,
             schema=schema,
         )
-        staged_record.write_text(json.dumps(record.to_mapping(), indent=2, sort_keys=True) + "\n")
+        stage_text(staged_record, json.dumps(record.to_mapping(), indent=2, sort_keys=True) + "\n")
         os.replace(staged_manifest, manifest_path)
     except BaseException:
         # Nothing is published yet: restore the journal and the watermark and leave a
@@ -222,9 +226,14 @@ def _transition(shelf: Shelf) -> SealRecord:
     # open_shelf refuses and unseal repairs once this object is closed.
     shelf.manifest = manifest
     try:
+        sync_directory(shelf.root)
         os.replace(staged_record, record_path)
+        sync_directory(shelf.root)
     finally:
-        shelf._reopen_readonly()
+        try:
+            staged_record.unlink(missing_ok=True)
+        finally:
+            shelf._reopen_readonly()
     return record
 
 
@@ -290,10 +299,13 @@ def unseal(root: Path) -> Shelf:
         raise BibliosError(f"shelf at {root} is not sealed")
     handle = _open_existing(open_namespace, root, _session(root, create=False))
     try:
+        if ShelfManifest.read(root / MANIFEST_NAME) != manifest:
+            raise BibliosError("shelf changed before unseal")
         for db in _stores(root):
             _set_journal(db, "wal")
         replace(manifest, mode="dynamic").write(root / MANIFEST_NAME)
         (root / SEAL_NAME).unlink(missing_ok=True)
+        sync_directory(root)
         shelf = Shelf(root, ShelfManifest.read(root / MANIFEST_NAME), handle)
         cleanup.resume(shelf)
         return shelf

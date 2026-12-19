@@ -13,9 +13,8 @@ Nothing stored here authenticates anything. A caller that authenticates
 publication checks a stage's canonical bytes against its own signed record; the
 library only checks that what it reports is internally consistent.
 
-Both databases use write-ahead logging with ``synchronous=NORMAL``: durable across
-a process crash, which is the authorized threat model. Power loss is a stated
-limitation.
+Both databases use write-ahead logging and the shelf writer's sync settings.
+Power loss still requires qualification on the deployment filesystem.
 """
 
 from __future__ import annotations
@@ -32,7 +31,7 @@ from pathlib import Path
 
 from castle.namespace import canonical_bytes
 
-from biblios.control import ConsumerError
+from biblios.control import ConsumerError, durable_writes, sync_directory
 
 SCHEMA_VERSION = 1
 DERIVED_NAME = "biblios.sqlite"
@@ -52,11 +51,7 @@ def mark_accepted_ever(palace_root: Path) -> None:
         os.fsync(descriptor)
     finally:
         os.close(descriptor)
-    directory = os.open(palace_root, os.O_RDONLY)
-    try:
-        os.fsync(directory)
-    finally:
-        os.close(directory)
+    sync_directory(palace_root)
 
 
 def accepted_ever(palace_root: Path) -> bool:
@@ -349,7 +344,7 @@ def _connect(path: Path, schema: tuple[str, ...], *, read_only: bool) -> sqlite3
     conn = sqlite3.connect(path, isolation_level=None)
     try:
         conn.execute("PRAGMA journal_mode=WAL")
-        conn.execute("PRAGMA synchronous=NORMAL")
+        durable_writes(conn)
         conn.execute("PRAGMA foreign_keys=ON")
         conn.execute("BEGIN IMMEDIATE")
         for statement in schema:

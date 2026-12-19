@@ -11,7 +11,6 @@ found every live entry accepted and current; ordinary status never evaluates it 
 from __future__ import annotations
 
 import json
-import os
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -21,6 +20,7 @@ from typing import TYPE_CHECKING
 
 from palace.index.schema import read_identity
 
+from biblios.control import save_checkpoint, sync_directory
 from biblios.errors import BibliosError
 
 if TYPE_CHECKING:
@@ -112,9 +112,7 @@ def read_watermark(shelf: Shelf) -> int:
 def write_watermark(shelf: Shelf, revision: int) -> None:
     path = watermark_path(shelf)
     path.parent.mkdir(parents=True, exist_ok=True)
-    partial = path.with_suffix(".tmp")
-    partial.write_text(json.dumps({"schema": WATERMARK_SCHEMA, "revision": revision}))
-    os.replace(partial, path)
+    save_checkpoint(path, {"schema": WATERMARK_SCHEMA, "revision": revision}, stage="index")
 
 
 @contextmanager
@@ -248,12 +246,7 @@ def prepare_readable(shelf: Shelf) -> IndexStatus:
         "imported": _imported(shelf),
         **digests,
     }
-    partial = marker.with_suffix(".partial")
-    with partial.open("w") as stream:
-        json.dump(document, stream, sort_keys=True)
-        stream.flush()
-        os.fsync(stream.fileno())
-    os.replace(partial, marker)
+    save_checkpoint(marker, document, stage="index")
     return status
 
 
@@ -269,6 +262,11 @@ def index_status(shelf: Shelf, *, include_rows: bool = True) -> IndexStatus:
     How many live entries were never recorded needs Castle's live-file count, which is
     not yet adopted, so ``files`` and ``pending`` are None (unknown), never zero.
     """
+    with shelf._mutex:
+        return _index_status(shelf, include_rows)
+
+
+def _index_status(shelf: Shelf, include_rows: bool) -> IndexStatus:
     from biblios.derived import read_derived
 
     revision = shelf.revision
@@ -436,11 +434,7 @@ def _settle_one(db: Path) -> tuple[str, sqlite3.Error | None]:
         connection.close()
     if any(db.with_name(db.name + suffix).exists() for suffix in ("-wal", "-shm")):
         return "busy", None
-    descriptor = os.open(db.parent, os.O_RDONLY)
-    try:
-        os.fsync(descriptor)
-    finally:
-        os.close(descriptor)
+    sync_directory(db.parent)
     return "settled", None
 
 

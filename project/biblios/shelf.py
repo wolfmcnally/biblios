@@ -28,6 +28,7 @@ from collections.abc import Callable, Iterator, Sequence
 from contextlib import ExitStack
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
+from functools import wraps
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -60,6 +61,7 @@ from palace.settings import initialize_store
 
 from biblios import cleanup
 from biblios.config import Settings
+from biblios.control import stage_text, sync_directory
 from biblios.entries import DIRECTORY_METADATA, Entry, EntryMetadata, path_of, view
 from biblios.errors import (
     BibliosError,
@@ -125,9 +127,13 @@ class ShelfManifest:
 
     def write(self, path: Path) -> None:
         """Publish by rename, so a reader never sees a half-written manifest."""
-        staged = path.with_name(path.name + ".tmp")
-        staged.write_text(self.dumps())
-        os.replace(staged, path)
+        staged = path.with_name(f".{path.name}.{_uuid()}.tmp")
+        try:
+            stage_text(staged, self.dumps())
+            os.replace(staged, path)
+            sync_directory(path.parent)
+        finally:
+            staged.unlink(missing_ok=True)
 
     @classmethod
     def read(cls, path: Path) -> ShelfManifest:
@@ -213,6 +219,17 @@ def _sniff(data: bytes, name: str) -> str:
 def _split(path: str) -> list[str]:
     components = [part for part in path.strip("/").split("/") if part]
     return [unicodedata.normalize("NFC", part) for part in components]
+
+
+def _serialized(method: Callable) -> Callable:
+    """Bind replay, path resolution, preconditions and execution to one shelf view."""
+
+    @wraps(method)
+    def call(self: Shelf, *args, **kwargs):
+        with self._mutex:
+            return method(self, *args, **kwargs)
+
+    return call
 
 
 class Shelf(TableAccess):
@@ -432,10 +449,6 @@ class Shelf(TableAccess):
         digest[8] = (digest[8] & 0x3F) | 0x80
         return str(uuid.UUID(bytes=bytes(digest)))
 
-    def _replay(self, request_id: str) -> Mutation | None:
-        with self._mutex:
-            return self._replay_locked(request_id)
-
     def _replay_locked(self, request_id: str) -> Mutation | None:
         """Answer a retry through public interfaces only, before any admission work.
 
@@ -583,6 +596,7 @@ class Shelf(TableAccess):
 
     # ---- curation --------------------------------------------------------------------
 
+    @_serialized
     def add(
         self,
         path: str,
@@ -611,7 +625,7 @@ class Shelf(TableAccess):
             dates=dict(dates or {}),
             allow_duplicate=allow_duplicate,
         )
-        replayed = self._replay(request_id)
+        replayed = self._replay_locked(request_id)
         if replayed is not None:
             return replayed
         if not allow_duplicate:
@@ -639,9 +653,10 @@ class Shelf(TableAccess):
             content={cas_id: data},
         )
 
+    @_serialized
     def mkdir(self, path: str, *, operation_id: str | None = None) -> Mutation:
         request_id = self._request_id(operation_id, "mkdir", path=_split(path))
-        replayed = self._replay(request_id)
+        replayed = self._replay_locked(request_id)
         if replayed is not None:
             return replayed
         parent_id, name = self._parent_and_name(path)
@@ -656,6 +671,7 @@ class Shelf(TableAccess):
             operation_id=request_id,
         )
 
+    @_serialized
     def update(self, path: str, data: bytes, *, operation_id: str | None = None) -> Mutation:
         """Replace an entry's content under the same entry id, name and metadata.
 
@@ -665,7 +681,7 @@ class Shelf(TableAccess):
         """
         cas_id = _content_id(data)
         request_id = self._request_id(operation_id, "update", path=_split(path), cas_id=cas_id)
-        replayed = self._replay(request_id)
+        replayed = self._replay_locked(request_id)
         if replayed is not None:
             return replayed
         record = self._record(path)
@@ -678,9 +694,10 @@ class Shelf(TableAccess):
             content={cas_id: data},
         )
 
+    @_serialized
     def rename(self, path: str, name: str, *, operation_id: str | None = None) -> Mutation:
         request_id = self._request_id(operation_id, "rename", path=_split(path), name=name)
-        replayed = self._replay(request_id)
+        replayed = self._replay_locked(request_id)
         if replayed is not None:
             return replayed
         record = self._record(path)
@@ -692,12 +709,13 @@ class Shelf(TableAccess):
             operation_id=request_id,
         )
 
+    @_serialized
     def move(self, path: str, destination: str, *, operation_id: str | None = None) -> Mutation:
         """Move an entry to ``destination``, a full path naming its new parent and name."""
         request_id = self._request_id(
             operation_id, "move", path=_split(path), destination=_split(destination)
         )
-        replayed = self._replay(request_id)
+        replayed = self._replay_locked(request_id)
         if replayed is not None:
             return replayed
         record = self._record(path)
@@ -708,6 +726,7 @@ class Shelf(TableAccess):
             operation_id=request_id,
         )
 
+    @_serialized
     def copy(self, path: str, destination: str, *, operation_id: str | None = None) -> Mutation:
         """Duplicate an entry (and its subtree) under new entry ids at ``destination``.
 
@@ -718,7 +737,7 @@ class Shelf(TableAccess):
         request_id = self._request_id(
             operation_id, "copy", path=_split(path), destination=_split(destination)
         )
-        replayed = self._replay(request_id)
+        replayed = self._replay_locked(request_id)
         if replayed is not None:
             return replayed
         record = self._record(path)
@@ -738,6 +757,7 @@ class Shelf(TableAccess):
             operation_id=request_id,
         )
 
+    @_serialized
     def remove(self, path: str, *, operation_id: str | None = None) -> Mutation:
         """Permanently remove this entry, its selected history and last-owned data.
 
@@ -745,7 +765,7 @@ class Shelf(TableAccess):
         reader, writer or historical member refuses instead of expanding the selection.
         """
         request_id = self._request_id(operation_id, "remove", path=_split(path))
-        replayed = self._replay(request_id)
+        replayed = self._replay_locked(request_id)
         if replayed is not None:
             return replayed
         record = self._record(path)
@@ -774,6 +794,7 @@ class Shelf(TableAccess):
             raise BibliosError(f"not a file: {path!r}")
         return entry.metadata.tags
 
+    @_serialized
     def set_tags(
         self, path: str, tags: Sequence[str], dates: dict[str, str] | None = None
     ) -> Entry:
@@ -801,10 +822,21 @@ class Shelf(TableAccess):
 
     def files(self) -> Iterator[Entry]:
         """Every live file entry."""
-        live = self._live()
-        for record in live.values():
-            if record.kind == "file":
-                yield view(record, live, self._root_id)
+        with self._mutex:
+            live = self._live()
+            revision = self.revision
+        # Do not hold the lock across a yield. After a concurrent write,
+        # recheck the remaining identities before exposing their metadata.
+        for entry_id in tuple(live):
+            with self._mutex:
+                if revision != self.revision:
+                    live = self._live()
+                    revision = self.revision
+                record = live.get(entry_id)
+                if record is None or record.kind != "file":
+                    continue
+                entry = view(record, live, self._root_id)
+            yield entry
 
     def path_of(self, entry_id: str) -> str:
         with self._mutex:
@@ -996,6 +1028,7 @@ class Shelf(TableAccess):
                         raise
             return result
 
+    @_serialized
     def verify(self) -> VerifyReport:
         from biblios.verify import verify_shelf
 
@@ -1078,7 +1111,8 @@ def init_shelf(root: Path, settings: Settings, *, name: str, description: str = 
     if any(root.iterdir()):
         raise BibliosError(f"shelf directory is not empty: {root}")
     manifest = ShelfManifest(shelf_id=_uuid(), name=name, description=description)
-    manifest.write(root / MANIFEST_NAME)
+    # The exclusive mkdir elects the initializer. Only publish the manifest
+    # after every store is ready, while holding the namespace writer lock.
     castle_root = root / CASTLE_DIR
     castle_root.mkdir()
     ensure_store(castle_root)
@@ -1102,9 +1136,21 @@ def init_shelf(root: Path, settings: Settings, *, name: str, description: str = 
             protection={"kind": "unprotected"},
         ),
     )
-    shelf = open_shelf(root)
-    write_watermark(shelf, shelf.revision)
-    return shelf
+    handle = open_namespace(
+        namespace_root,
+        castle_root,
+        LocalSession(namespace_root, castle_root, root / NAMESPACE_LOCK),
+    )
+    try:
+        shelf = Shelf(root, manifest, handle)
+        write_watermark(shelf, shelf.revision)
+        sync_directory(store / "meta")
+        sync_directory(root.parent)
+        manifest.write(root / MANIFEST_NAME)
+        return shelf
+    except BaseException:
+        handle.close()
+        raise
 
 
 def _open_existing(opener: Callable[..., NamespaceHandle], root: Path, session) -> NamespaceHandle:
@@ -1148,7 +1194,12 @@ def open_shelf(root: Path) -> Shelf:
             current = ShelfManifest.read(root / MANIFEST_NAME)
             if current == manifest and (current.mode != "sealed" or (root / SEAL_NAME).is_file()):
                 shelf = Shelf(root, current, handle)
-                cleanup.resume(shelf)
+                try:
+                    cleanup.resume(shelf)
+                except BaseException:
+                    # Row release may have switched handles before it failed.
+                    shelf.close()
+                    raise
                 return shelf
         except BaseException:
             # The handle holds Castle's lock and nothing else can close it: a refused
