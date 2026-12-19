@@ -114,6 +114,8 @@ If recovery refuses, keep the pending record and check the storage, permissions 
 
 ### Return to editing
 
+If `unseal` stops or loses its reply, first make sure the old writer cannot continue. Reopen the entire directory with `open_shelf` and local write access. If `shelf.sealed` is true, verify the original seal before trying again. If it is false, the change committed and Biblios has finished making the databases writable. Unsealing keeps the same generation and revision. Preserve all files and contact the storage owner if the recorded seal and the files disagree.
+
 Use `unseal` at the original location to resume writes. Unsealing a relocated copy permits direct reads but can withhold search results. Changes to the index can fail with `index-root-moved` because Palace records the original absolute mirror path. Use the original layout for edits or prepare a separate index in the new location.
 
 ```admonish info title="No security of its own"

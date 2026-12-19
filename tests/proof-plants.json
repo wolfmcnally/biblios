@@ -527,6 +527,16 @@
       "with": "            if False:\n                db.execute(\"DELETE FROM edits WHERE operation=?\", (document[\"operation_id\"],))"
     }
   },
+  "pytest:project/tests/test_lifecycle.py::test_interrupted_unseal_preserves_or_finishes_the_same_generation": {
+    "command": "./bin/test -n 0 'project/tests/test_lifecycle.py::test_interrupted_unseal_preserves_or_finishes_the_same_generation' -q --tb=short",
+    "defect": "Omit the second database from the switch to writable journals.",
+    "expect": "unfinished WAL transition",
+    "plant": {
+      "path": "project/biblios/seal.py",
+      "replace": "        for db in _stores(root):\n            _set_journal(db, \"wal\")",
+      "with": "        for db in _stores(root)[:1]:\n            _set_journal(db, \"wal\")"
+    }
+  },
   "pytest:project/tests/test_lifecycle.py::test_known_snapshot_rejection_preserves_the_dynamic_shelf": {
     "command": "./bin/test -n 0 'project/tests/test_lifecycle.py::test_known_snapshot_rejection_preserves_the_dynamic_shelf' -q --tb=short",
     "defect": "Leave the intent on disk after a proven no-effect refusal.",
@@ -575,6 +585,16 @@
       "path": "project/biblios/seal.py",
       "replace": "elif existing != record:",
       "with": "elif False:"
+    }
+  },
+  "pytest:project/tests/test_lifecycle.py::test_pending_unseal_refuses_changed_record_and_competing_binding": {
+    "command": "./bin/test -n 0 'project/tests/test_lifecycle.py::test_pending_unseal_refuses_changed_record_and_competing_binding' -q --tb=short",
+    "defect": "Accept a stale sealed manifest after a journal change without checking the byte digests.",
+    "expect": "DID NOT RAISE",
+    "plant": {
+      "path": "project/biblios/seal.py",
+      "replace": "        if proof.exists() and _digest_problems(root, SealRecord.read(proof)):\n            raise _recovery()",
+      "with": "        if False:\n            raise _recovery()"
     }
   },
   "pytest:project/tests/test_lifecycle.py::test_rejected_tags_do_not_retarget_after_competing_rename": {

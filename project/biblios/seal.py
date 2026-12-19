@@ -3,7 +3,8 @@
 The Castle snapshot commits the seal. Under exclusive ownership a pending request
 fences admission until its outcome is known and the matching generation published.
 The record precedes the sealed manifest. A fresh owner can finish either publication
-without taking another snapshot. Completed artifacts still open read-only.
+without taking another snapshot. Unsealing commits at the dynamic manifest.
+It changes the journals and retires the old record only after that point.
 """
 
 from __future__ import annotations
@@ -48,6 +49,7 @@ from biblios.shelf import (
     _publish_text,
     _seal_pending,
     _session,
+    _staged_path,
     require_identity,
 )
 from biblios.verify import VerifyReport
@@ -270,7 +272,7 @@ def _transition(shelf: Shelf) -> SealRecord:
 
 
 def recover_seal(root: Path) -> None:
-    """Only a new local writer may finish a pending seal. Never create a snapshot here."""
+    """Resolve a pending mode change under local ownership. Never take a snapshot here."""
     with cleanup.writer(root):
         if not _seal_pending(root):
             return
@@ -280,6 +282,10 @@ def recover_seal(root: Path) -> None:
         session = _session(root, create=False)
         try:
             doc = json.loads(marker.read_text())
+            if isinstance(doc, dict) and "unseal" in doc:
+                with _open_existing(open_namespace, root, session) as handle:
+                    _finish_unseal(Shelf(root, manifest, handle), doc)
+                return
             if (
                 set(doc) != {"namespace", "revision", "operation", "snapshot"}
                 or type(doc["revision"]) is not int
@@ -395,6 +401,17 @@ def _publish(shelf: Shelf, request: MutationRequest, result: MutationResult) -> 
     return record
 
 
+def _digest_problems(root: Path, record: SealRecord) -> list[str]:
+    problems = []
+    for name, expected in record.digests.items():
+        path = root / name
+        if not path.is_file():
+            problems.append(f"sealed file missing: {name}")
+        elif _digest(path) != expected:
+            problems.append(f"digest differs from the seal record: {name}")
+    return problems
+
+
 def verify_seal(shelf: Shelf) -> VerifyReport:
     """Prove a directory is the artifact that was sealed, wherever it was copied."""
     problems: list[str] = []
@@ -409,12 +426,7 @@ def verify_seal(shelf: Shelf) -> VerifyReport:
         record.schema != SEAL_SCHEMA
     ) or shelf._table_store != (record.schema == _TABLE_SEAL):
         problems.append("seal does not match the shelf's cleanup contract")
-    for name, expected in record.digests.items():
-        path = shelf.root / name
-        if not path.is_file():
-            problems.append(f"sealed file missing: {name}")
-        elif _digest(path) != expected:
-            problems.append(f"digest differs from the seal record: {name}")
+    problems.extend(_digest_problems(shelf.root, record))
     revision = shelf.revision
     if revision != record.sealed_revision:
         problems.append(
@@ -449,6 +461,47 @@ def verify_seal(shelf: Shelf) -> VerifyReport:
     return VerifyReport(ok=not problems, problems=tuple(problems))
 
 
+def _unseal_intent(shelf: Shelf, record: str | None) -> dict:
+    # Reconstruct the same predecessor on either side of the manifest rename.
+    # Keep the old digest so recovery can check the token even after unlink.
+    token = Shelf._request_id(
+        shelf.shelf_id,
+        "unseal",
+        manifest=asdict(replace(shelf.manifest, mode="sealed")),
+        namespace=shelf._namespace_id,
+        cas=asdict(shelf._cas),
+        revision=shelf.revision,
+        record=record,
+    )
+    return {"unseal": token, "record": record}
+
+
+def _finish_unseal(shelf: Shelf, doc: dict) -> None:
+    root = shelf.root
+    proof = root / SEAL_NAME
+    cleanup._check_path(proof)
+    if (
+        doc != _unseal_intent(shelf, doc["record"])
+        or ShelfManifest.read(root / MANIFEST_NAME) != shelf.manifest
+        or (proof.exists() and _digest(proof) != doc["record"])
+        or (shelf.sealed and not proof.exists() and doc["record"] is not None)
+    ):
+        raise _recovery()
+    if shelf.sealed:
+        # Prove the old bytes before declaring a pre-commit interruption.
+        if proof.exists() and _digest_problems(root, SealRecord.read(proof)):
+            raise _recovery()
+        _staged_path(root / MANIFEST_NAME, doc["unseal"]).unlink(missing_ok=True)
+    else:
+        # The publisher may have died between rename and directory sync.
+        sync_directory(root)
+        for db in _stores(root):
+            _set_journal(db, "wal")
+        proof.unlink(missing_ok=True)
+        sync_directory(root)
+    _clear(root)
+
+
 def unseal(root: Path) -> Shelf:
     """Return a sealed (or incompletely sealed) shelf to dynamic and open it read-write."""
     root = Path(root).resolve()
@@ -459,16 +512,21 @@ def unseal(root: Path) -> Shelf:
         raise BibliosError(f"shelf at {root} is not sealed")
     handle = _open_existing(open_namespace, root, _session(root, create=False))
     try:
-        if _seal_pending(root):
-            raise _recovery()
-        if ShelfManifest.read(root / MANIFEST_NAME) != manifest:
-            raise BibliosError("shelf changed before unseal")
-        for db in _stores(root):
-            _set_journal(db, "wal")
-        replace(manifest, mode="dynamic").write(root / MANIFEST_NAME)
-        (root / SEAL_NAME).unlink(missing_ok=True)
-        sync_directory(root)
-        shelf = Shelf(root, ShelfManifest.read(root / MANIFEST_NAME), handle)
+        with cleanup.writer(root):
+            if _seal_pending(root):
+                raise _recovery()
+            if ShelfManifest.read(root / MANIFEST_NAME) != manifest:
+                raise BibliosError("shelf changed before unseal")
+            shelf = Shelf(root, manifest, handle)
+            proof = root / SEAL_NAME
+            cleanup._check_path(proof)
+            cleanup._check_path((root / SEAL_PENDING).with_suffix(".partial"))
+            doc = _unseal_intent(shelf, _digest(proof) if proof.exists() else None)
+            save_checkpoint(root / SEAL_PENDING, doc, stage="index")
+            dynamic = replace(manifest, mode="dynamic")
+            _publish_text(root / MANIFEST_NAME, dynamic.dumps(), doc["unseal"])
+            shelf.manifest = dynamic
+            _finish_unseal(shelf, doc)
         cleanup.resume(shelf)
         return shelf
     except BaseException:

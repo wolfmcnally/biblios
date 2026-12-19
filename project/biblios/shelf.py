@@ -105,10 +105,15 @@ def _seal_pending(root: Path) -> bool:
     return True
 
 
-def _publish_text(path: Path, text: str, token: str) -> None:
-    """Reuse only this publication's staging name after an interruption."""
+def _staged_path(path: Path, token: str) -> Path:
     staged = path.with_name(f".{path.name}.{token}.tmp")
     cleanup._check_path(staged)
+    return staged
+
+
+def _publish_text(path: Path, text: str, token: str) -> None:
+    """Reuse only this publication's staging name after an interruption."""
+    staged = _staged_path(path, token)
     staged.unlink(missing_ok=True)
     try:
         stage_text(staged, text)
@@ -1227,7 +1232,7 @@ def _open_existing(opener: Callable[..., NamespaceHandle], root: Path, session) 
 
 
 def open_shelf(root: Path) -> Shelf:
-    """Open an existing shelf. Resolve a pending local seal before admitting a caller.
+    """Open an existing shelf. Resolve a pending seal or unseal before admission.
     A complete seal opens read-only. An unmarked, incomplete seal still requires repair.
 
     The mode is read before Castle's lock is held, so it is read again once the handle is

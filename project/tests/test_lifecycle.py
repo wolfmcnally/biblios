@@ -87,6 +87,27 @@ def _interrupt(root, kind, stop):
 
         NamespaceHandle._receipt_state = receipt
     os.replace = replace
+    if kind == "unseal":
+        import importlib
+
+        module = importlib.import_module("biblios.seal")
+        change, remove = module._set_journal, Path.unlink
+
+        def journal(db, mode):
+            change(db, mode)
+            if stop == "journal":
+                os._exit(77)
+
+        def unlink(path, *args, **kwargs):
+            remove(path, *args, **kwargs)
+            if stop == "removed" and path.name == "seal.json":
+                os._exit(77)
+
+        module._set_journal, Path.unlink = journal, unlink
+        with unseal(Path(root)):
+            if stop == "reply":
+                os._exit(77)
+        return
     if kind == "set-metadata":
         cli.main(_tags(root))
     else:
@@ -625,6 +646,69 @@ def test_pending_seal_fences_bindings_and_refuses_changed_evidence(tmp_path):
     watermark.write_bytes(previous)
     with open_shelf(root) as owner:
         assert owner.verify_seal().ok and owner.revision == revision + 1
+
+
+def test_interrupted_unseal_preserves_or_finishes_the_same_generation(tmp_path):
+    for stop in ("shelf.json", "published", "journal", "removed", "reply"):
+        shelf, settings = make_shelf(tmp_path / stop)
+        with shelf:
+            entry = shelf.add("note.txt", NOTES.encode())
+            shelf.reconcile(settings, embedder=HashEmbedder())
+            record = shelf.seal()
+        proof = shelf.root / "seal.json"
+        original = proof.read_bytes()
+        _lost(shelf.root, "unseal", stop)
+        with open_shelf(shelf.root) as owner:
+            assert owner.revision == record.sealed_revision
+            assert owner.manifest.generation == record.generation
+            assert owner.download(entry.entry_id) == NOTES.encode()
+            if stop == "shelf.json":
+                assert owner.sealed and owner.verify_seal().ok, "unseal changed a sealed file"
+                assert proof.read_bytes() == original
+            else:
+                assert not owner.sealed and not proof.exists(), "unseal left the old record"
+                for db in (owner.chunks_db, owner.palace_store / "biblios.sqlite"):
+                    with db.open("rb") as stream:
+                        stream.seek(18)
+                        assert stream.read(2) == b"\x02\x02", "unfinished WAL transition"
+                assert owner.seal().generation == record.generation + 1
+                assert owner.revision == record.sealed_revision + 1 and owner.verify_seal().ok
+            assert not (owner.root / SEAL_PENDING).exists() and not list(owner.root.glob("*.tmp"))
+
+
+def test_pending_unseal_refuses_changed_record_and_competing_binding(tmp_path):
+    for stop in ("published", "shelf.json", "journal"):
+        shelf, settings = make_shelf(tmp_path / stop)
+        with shelf:
+            shelf.add("note.txt", NOTES.encode())
+            shelf.reconcile(settings, embedder=HashEmbedder())
+            binding = replace(shelf.local_binding(), ownership="owned")
+            shelf.seal()
+        root = shelf.root
+        manifest = root / "shelf.json"
+        sealed = manifest.read_bytes()
+        _lost(root, "unseal", stop)
+        session = LocalSession(binding.namespace_root, binding.castle_root, root / "namespace.lock")
+        with pytest.raises(ConsumerError, match="seal-recovery-required"):
+            open_bound_shelf(binding, session).close()
+        proof = root / "seal.json"
+        original = proof.read_bytes()
+        proof.write_bytes(original + b" ")
+        with pytest.raises(ConsumerError, match="seal-recovery-required"):
+            open_shelf(root).close()
+        assert proof.read_bytes() == original + b" " and (root / SEAL_PENDING).exists()
+        proof.write_bytes(original)
+        if stop == "journal":
+            # A stale sealed manifest cannot undo a committed journal change.
+            current = manifest.read_bytes()
+            manifest.write_bytes(sealed)
+            with pytest.raises(ConsumerError, match="seal-recovery-required"):
+                open_shelf(root).close()
+            assert (root / SEAL_PENDING).exists()
+            manifest.write_bytes(current)
+        with open_shelf(root) as owner:
+            assert owner.sealed == (stop == "shelf.json")
+            assert owner.verify_seal().ok if owner.sealed else not proof.exists()
 
 
 def test_known_snapshot_rejection_preserves_the_dynamic_shelf(tmp_path, monkeypatch):
