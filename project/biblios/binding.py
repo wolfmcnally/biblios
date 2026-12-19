@@ -209,7 +209,7 @@ def bind_shelf(binding: ShelfBinding, handle: NamespaceHandle) -> BoundShelf:
         from biblios.cleanup import resume
 
         resume(shelf)
-        return BoundShelf(binding, shelf)
+        return BoundShelf(shelf.local_binding(), shelf)
     except Exception:
         if binding.ownership == "owned":
             handle.close()

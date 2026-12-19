@@ -89,6 +89,16 @@
       "with": "        pass"
     }
   },
+  "pytest:project/tests/test_cleanup.py::test_a_local_binding_follows_only_its_own_verified_store_switch": {
+    "command": "./bin/test -n 0 'project/tests/test_cleanup.py::test_a_local_binding_follows_only_its_own_verified_store_switch' -q --tb=short",
+    "defect": "Keep returning the original store after a directory cutover.",
+    "expect": "completion-unavailable (namespace-committed)",
+    "plant": {
+      "path": "project/biblios/consumer.py",
+      "replace": "        if self._matches_owner and self._binding.expected_cas != self._shelf._cas:",
+      "with": "        if False:"
+    }
+  },
   "pytest:project/tests/test_cleanup.py::test_bound_replacement_publishes_only_on_exact_writable_readmission": {
     "command": "./bin/test -n 0 'project/tests/test_cleanup.py::test_bound_replacement_publishes_only_on_exact_writable_readmission' -q --tb=short",
     "defect": "Skip index ownership when resuming a committed replacement through a bound opener.",
@@ -97,6 +107,46 @@
       "path": "project/biblios/cleanup.py",
       "replace": "            with writer(shelf.root, palace=shelf.palace_store):\n                _finish_publication(shelf, intent)",
       "with": "            _finish_publication(shelf, intent)"
+    }
+  },
+  "pytest:project/tests/test_cleanup.py::test_cleanup_after_a_first_write_preserves_only_unrelated_bytes[edited]": {
+    "command": "./bin/test -n 0 'project/tests/test_cleanup.py::test_cleanup_after_a_first_write_preserves_only_unrelated_bytes[edited]' -q --tb=short",
+    "defect": "Remove a claimed file without comparing the current bytes to the proven digest.",
+    "expect": "edited bytes lost",
+    "plant": {
+      "path": "project/biblios/history.py",
+      "replace": "        if intended is not None and digest(claim.read_bytes()) == intended:",
+      "with": "        if intended is not None:"
+    }
+  },
+  "pytest:project/tests/test_cleanup.py::test_cleanup_after_a_first_write_preserves_only_unrelated_bytes[mismatch]": {
+    "command": "./bin/test -n 0 'project/tests/test_cleanup.py::test_cleanup_after_a_first_write_preserves_only_unrelated_bytes[mismatch]' -q --tb=short",
+    "defect": "Treat the first grant alone as evidence of a completed conversion.",
+    "expect": "edited bytes lost",
+    "plant": {
+      "path": "project/biblios/history.py",
+      "replace": "                if (source in wanted or source in old) and store.has_rendering(\n                    entry, source, intended\n                ):",
+      "with": "                if source in wanted or source in old:"
+    }
+  },
+  "pytest:project/tests/test_cleanup.py::test_cleanup_after_a_first_write_preserves_only_unrelated_bytes[replace]": {
+    "command": "./bin/test -n 0 'project/tests/test_cleanup.py::test_cleanup_after_a_first_write_preserves_only_unrelated_bytes[replace]' -q --tb=short",
+    "defect": "Ignore the corroborating rendering of a first write when identifying a retired copy.",
+    "expect": "stranded first mirror",
+    "plant": {
+      "path": "project/biblios/history.py",
+      "replace": "            if len(claims) == 1:",
+      "with": "            if False:"
+    }
+  },
+  "pytest:project/tests/test_cleanup.py::test_cleanup_after_a_first_write_preserves_only_unrelated_bytes[restore]": {
+    "command": "./bin/test -n 0 'project/tests/test_cleanup.py::test_cleanup_after_a_first_write_preserves_only_unrelated_bytes[restore]' -q --tb=short",
+    "defect": "Ignore a renewed grant that still names a verified mirror after the original content returns.",
+    "expect": "stranded first mirror",
+    "plant": {
+      "path": "project/biblios/core.py",
+      "replace": "                or self.derived.has_rendering(entry_id, entry.cas_id, found)",
+      "with": "                or False"
     }
   },
   "pytest:project/tests/test_cleanup.py::test_delete_refuses_unsupported_index_durability_before_retirement": {
@@ -1181,6 +1231,16 @@
       "path": "project/biblios/core.py",
       "replace": "covered = self._covered_revision(revision)",
       "with": "covered = self._covered_revision(self.revision)"
+    }
+  },
+  "pytest:project/tests/test_progress.py::test_restoring_bytes_cannot_reuse_a_replacements_conversion": {
+    "command": "./bin/test -n 0 'project/tests/test_progress.py::test_restoring_bytes_cannot_reuse_a_replacements_conversion' -q --tb=short",
+    "defect": "Download the current entry without binding its bytes to the discovered source.",
+    "expect": "wrong source converted",
+    "plant": {
+      "path": "project/biblios/consumer.py",
+      "replace": "            if expected_cas_id is not None and entry.cas_id != expected_cas_id:",
+      "with": "            if False:"
     }
   },
   "pytest:project/tests/test_progress.py::test_status_reads_one_snapshot_across_an_acceptance": {

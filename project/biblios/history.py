@@ -1043,10 +1043,13 @@ def _disposition(binding: ShelfBinding, document: dict) -> tuple[str, ...]:
             shutil.rmtree(records)
     pairs = document.get("pairs", {})
     _refuse_obsolete_stages(binding, pairs)
-    recorded = _recorded_by_content(binding, document.get("retained_entries", []), contents)
-    for entry, old in pairs.items():
-        recorded.update(_recorded_by_content(binding, [entry], old))
-    kept_live = _dispose_recorded_mirrors(binding, recorded)
+    recorded, expected = _recorded_by_content(
+        binding, document.get("retained_entries", []), contents, pairs
+    )
+    kept_live = _dispose_recorded_mirrors(binding, expected)
+    # The checkpoint or grant proving an unlink must survive until the unlink does.
+    if expected and binding.mirror_root.exists():
+        sync_directory(binding.mirror_root)
     _retire_index(binding, [*selected, *recorded], tables=document.get("table_ids", ()))
     kept = _dispose_retained(binding, document.get("retained_entries", []), contents)
     for entry, old in pairs.items():
@@ -1094,33 +1097,63 @@ def _dispose_versions(binding: ShelfBinding, pairs) -> None:
         _compact(conn)
 
 
-def _recorded_by_content(binding: ShelfBinding, entries, contents) -> dict[str, object]:
-    """The unselected entries whose accepted record was produced from a selected content
-    (a source replaced but not yet converted again), by keyed reads of ``entries``."""
-    from biblios.derived import read_derived
+def _recorded_by_content(binding: ShelfBinding, entries, contents, pairs):
+    """Separate accepted index owners from unaccepted first writes before scrubbing."""
+    from contextlib import ExitStack
 
-    store = read_derived(binding.palace_root) if contents and entries else None
+    from biblios.derived import read_derived, read_volatile
+    from biblios.mirrors import EDIT_CONVERTER
+
+    recorded = {}
+    expected: dict[str, str | None] = {}
+    store = read_derived(binding.palace_root) if entries else None
     if store is None:
-        return {}
-    with closing(store.conn):
-        records = store.records(list(entries))
-    wanted = set(contents)
-    return {
-        entry_id: record for entry_id, record in records.items() if record.source_cas_id in wanted
-    }
+        return recorded, expected
+    with ExitStack() as stack:
+        stack.enter_context(closing(store))
+        queue = read_volatile(binding.palace_root)
+        if queue:
+            stack.enter_context(closing(queue))
+        wanted = set(contents)
+        for entry in entries:
+            old = pairs.get(entry, ())
+            record = store.record(entry)
+            if record is not None:
+                if record.source_cas_id in wanted or record.source_cas_id in old:
+                    recorded[entry] = record
+                    generated = record.converted and record.converter != EDIT_CONVERTER
+                    expected[entry] = record.mirror_sha256 if generated else None
+                continue
+            if queue is None:
+                continue
+            # No accepted owner. A grant alone cannot prove which bytes we wrote.
+            # Leave competing claims or another publication untouched.
+            claims = queue.conn.execute(
+                "SELECT cas_id, intended_mirror_sha256 FROM grants WHERE entry_id=? "
+                "AND intended_mirror_sha256 IS NOT NULL AND kind!='adopt-existing' "
+                "AND NOT EXISTS (SELECT 1 FROM stages WHERE entry_id=?)",
+                (entry, entry),
+            ).fetchall()
+            if len(claims) == 1:
+                source, intended = claims[0]
+                if (source in wanted or source in old) and store.has_rendering(
+                    entry, source, intended
+                ):
+                    expected[entry] = intended
+    return recorded, expected
 
 
-def _dispose_recorded_mirrors(binding: ShelfBinding, recorded) -> tuple[str, ...]:
-    """Dispose of each such entry's live mirror only when it is exactly the core's own
-    rendering of the selected content (a converted record, unedited bytes), by the same
-    no-replace claim as retained files; an edited or user-written mirror is kept in place
-    and reported. Bytes rewritten through an already-open descriptor between the check
-    and the removal are outside what a rename can fence."""
-    from biblios.mirrors import EDIT_CONVERTER, _rename, digest
+def _dispose_recorded_mirrors(binding: ShelfBinding, expected) -> tuple[str, ...]:
+    """Claim and check recorded renderings before removing them. Restore edits.
+
+    Bytes rewritten through an already-open descriptor between the check and the
+    removal are outside what a rename can fence.
+    """
+    from biblios.mirrors import _rename, digest
 
     kept = []
     root = binding.mirror_root.resolve()
-    for entry_id, record in sorted(recorded.items()):
+    for entry_id, intended in sorted(expected.items()):
         name = entry_id + ".md"
         file = binding.mirror_root / name
         claim = binding.mirror_root / (name + _CLAIM)
@@ -1138,11 +1171,7 @@ def _dispose_recorded_mirrors(binding: ShelfBinding, recorded) -> tuple[str, ...
             raise ConsumerError(
                 "artifact-outside-domain", stage="history", effect="recovery-required"
             )
-        if (
-            record.converted
-            and record.converter != EDIT_CONVERTER
-            and digest(claim.read_bytes()) == record.mirror_sha256
-        ):
+        if intended is not None and digest(claim.read_bytes()) == intended:
             claim.unlink()
             continue
         try:

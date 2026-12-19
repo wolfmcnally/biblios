@@ -27,6 +27,56 @@ from tests.consumer_fixtures import ADDED, consumer_fixture, identifier
 from tests.support import legacy_remove, make_shelf, make_shelves
 
 
+@pytest.mark.parametrize("case", ["replace", "restore", "edited", "mismatch"])
+def test_cleanup_after_a_first_write_preserves_only_unrelated_bytes(tmp_path, monkeypatch, case):
+    """Cleanup between a first write and retry erased its origin, stranding the replacement."""
+    from biblios import core
+
+    monkeypatch.setattr(cleanup, "wake", lambda shelf: None)
+    shelf, settings = make_shelf(tmp_path)
+    with shelf:
+        entry = shelf.add("a.txt", b"obsolete lilac").entry_id
+        path = shelf.mirror_path(entry)
+        materialize = core._Run._materialize
+
+        def replace_after_write(run, prepared, target):
+            materialize(run, prepared, target)
+            shelf.update("a.txt", b"current jasmine")
+
+        with monkeypatch.context() as race:
+            race.setattr(core._Run, "_materialize", replace_after_write)
+            first = shelf.reconcile(settings, embedder=HashEmbedder())
+        assert first.outcome(entry).code == "stale-view"
+        assert b"obsolete lilac" in path.read_bytes()
+        if case == "restore":
+            shelf.update("a.txt", b"obsolete lilac")
+        if case in {"edited", "mismatch"}:
+            path.write_bytes(b"my own text")
+        if case == "mismatch":
+            from contextlib import closing
+
+            from biblios.derived import VolatileStore
+
+            with closing(VolatileStore(shelf.palace_store, read_only=False)) as queue:
+                changed = queue.conn.execute(
+                    "UPDATE grants SET intended_mirror_sha256=? WHERE state='materializing'",
+                    (hashlib.sha256(path.read_bytes()).hexdigest(),),
+                )
+                assert changed.rowcount == 1
+        shelf.drain_cleanup()
+
+    with open_shelf(shelf.root) as fresh:
+        result = fresh.reconcile(settings, embedder=HashEmbedder())
+        if case in {"edited", "mismatch"}:
+            assert path.read_bytes() == b"my own text", "edited bytes lost"
+            assert result.outcome(entry).outcome == "isolated:mirror-user-owned"
+        else:
+            assert result.outcome(entry).outcome == "searchable", "stranded first mirror"
+            expected = b"obsolete lilac" if case == "restore" else b"current jasmine"
+            assert expected in path.read_bytes()
+            assert fresh.verify().ok
+
+
 def test_history_of_an_independent_writer_survives_a_shared_edit(tmp_path):
     """Only a superseding write of the same entry authorizes history reclamation."""
     shelf, _ = make_shelf(tmp_path)
@@ -217,6 +267,44 @@ def test_repeated_values_recover_across_batches_without_resurrection(tmp_path, m
             b"last",
             [],
         ), "recovery lost the latest value or revived history"
+
+
+def test_a_local_binding_follows_only_its_own_verified_store_switch(tmp_path):
+    """A directory owner and its admitted facades must agree after Delete."""
+    from biblios import BoundShelf
+
+    shelf, _ = make_shelf(tmp_path)
+    with shelf:
+        first = shelf.add("first.txt", b"first").entry_id
+        shelf.add("second.txt", b"second")
+        kept = shelf.add("kept.txt", b"retained").entry_id
+        initial = shelf.local_binding()
+        owner = BoundShelf(initial, shelf)
+        observer = BoundShelf(initial, shelf)
+        reader = BoundShelf(replace(initial, access="read-only"), shelf)
+        other = BoundShelf(replace(initial, palace_root=shelf.root / "other"), shelf)
+        with pytest.raises(ConsumerError, match="binding-mismatch"):
+            other.resolve(first)
+        request = CurationRequest(identifier(), shelf.revision, DeleteEntry(first))
+        owner.curate(request)
+        assert owner.binding == observer.binding == shelf.local_binding() != initial
+        assert reader.binding == replace(initial, access="read-only")
+        assert observer.operation(request.operation_id).state == "retired"
+        assert observer.curate(request).replayed
+        assert shelf.revision == request.expected_revision + 1
+        stale = BoundShelf(initial, shelf)
+        for refused in (reader, stale):
+            with pytest.raises(ConsumerError, match="read-only|binding-mismatch"):
+                refused.curate(CurationRequest(identifier(), shelf.revision, DeleteEntry(kept)))
+        shelf.remove("second.txt", operation_id="remove-second")
+        assert owner.binding == observer.binding == shelf.local_binding()
+        assert owner.curate(request).replayed
+        assert [item.entry_id for item in owner.files()] == [kept]
+        assert owner.download(kept) == b"retained"
+        assert owner.view.revision == request.expected_revision + 2
+    with open_shelf(shelf.root) as fresh:
+        assert [item.entry_id for item in fresh.files()] == [kept]
+        assert fresh.revision == request.expected_revision + 2
 
 
 def test_snapshot_replacement_and_final_owner_bound_replay(tmp_path):

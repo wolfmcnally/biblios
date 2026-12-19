@@ -446,6 +446,41 @@ def test_indexing_one_entry_cannot_skip_a_sibling(tmp_path: Path, when: str) -> 
         assert not answer.indexing
 
 
+def test_restoring_bytes_cannot_reuse_a_replacements_conversion(
+    tmp_path: Path, monkeypatch
+) -> None:
+    """Replacement during conversion followed by a restore used to publish the wrong text."""
+    from biblios import cleanup, core
+
+    monkeypatch.setattr(cleanup, "wake", lambda shelf: None)
+    shelf, settings = make_shelf(tmp_path)
+    original = b"original lilac"
+    with shelf:
+        entry = shelf.add("a.txt", original).entry_id
+
+        def replace(row: EntryProgress) -> None:
+            if row.stage == "converting":
+                shelf.update("a.txt", b"replacement jasmine")
+
+        def interrupt(*args) -> None:
+            raise OSError("interrupted before first publication")
+
+        with monkeypatch.context() as stop:
+            stop.setattr(core._Run, "_materialize", interrupt)
+            first = shelf.reconcile(settings, embedder=HashEmbedder(), progress=replace)
+        assert shelf.download(entry) == b"replacement jasmine"
+        shelf.update("a.txt", original)
+
+    with open_shelf(shelf.root) as fresh:
+        result = fresh.reconcile(settings, embedder=HashEmbedder())
+        assert fresh.download(entry) == original
+        assert result.outcome(entry).outcome == "searchable"
+        answer = fresh.search("jasmine", embedder=HashEmbedder(), rerank=False)
+        assert all("jasmine" not in hit.chunk for hit in answer.hits), "wrong source converted"
+        assert any("lilac" in hit.chunk for hit in answer.hits)
+        assert first.outcome(entry).code == "stale-view"
+
+
 def test_a_sibling_replaced_after_discovery_is_checked_before_publication(tmp_path: Path) -> None:
     """Failure mode: checking A consumes the new revision and B publishes its old bytes."""
     shelf, settings = make_shelf(tmp_path)

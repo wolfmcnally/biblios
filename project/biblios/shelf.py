@@ -963,19 +963,24 @@ class Shelf(TableAccess):
 
     def local_binding(self) -> ShelfBinding:
         """This open shelf as a write-grade binding over its own directories."""
+        if self._layout is None:
+            (self.root / "scratch").mkdir(exist_ok=True)
+        return self._current_binding()
+
+    @_serialized
+    def _current_binding(self) -> ShelfBinding:
+        """Describe the installed handle without initializing any directory."""
         from biblios.binding import ShelfBinding
 
         if self._layout is not None:
             return self._layout
-        scratch = self.root / "scratch"
-        scratch.mkdir(exist_ok=True)
         return ShelfBinding(
             root=self.root,
             namespace_root=self.namespace_root,
             castle_root=self.castle_root,
             mirror_root=self.mirror_root,
             palace_root=self.palace_store,
-            scratch_root=scratch,
+            scratch_root=self.root / "scratch",
             shelf_id=self.shelf_id,
             namespace_id=self._namespace_id,
             expected_cas=self._cas,

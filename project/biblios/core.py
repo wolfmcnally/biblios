@@ -3619,7 +3619,11 @@ class _Run:
             found = digest(existing)
             if replaced and record is not None and found == record.mirror_sha256:
                 expected_exchange = found
-            elif grant[5] == "materializing" and found == grant[6]:
+            elif found == grant[6] and (
+                grant[5] == "materializing"
+                or self.derived.has_rendering(entry_id, entry.cas_id, found)
+            ):
+                # Restoring the same bytes renews the grant but keeps the first digest.
                 own_staged = True  # this grant's own no-replace write: adopt it if current
             elif replaced and record is not None and record.converted:
                 # The old mirror was edited and the edit is not indexed: the user's bytes
@@ -3769,12 +3773,15 @@ class _Run:
         """The earlier source whose grant recorded exactly these bytes as the first mirror
         this core wrote for the entry (its stage fenced stale before acceptance), else
         None. Read-only; anything else at the path stays the user's."""
+        found = digest(existing)
         stale = self.volatile.conn.execute(
             "SELECT cas_id FROM grants WHERE entry_id=? AND cas_id!=? "
             "AND state='materializing' AND intended_mirror_sha256=?",
-            (entry.entry_id, entry.cas_id, digest(existing)),
+            (entry.entry_id, entry.cas_id, found),
         ).fetchone()
-        return None if stale is None else stale[0]
+        if stale is not None and self.derived.has_rendering(entry.entry_id, stale[0], found):
+            return stale[0]
+        return None
 
     def _retire_own_stale(self, entry: Entry, existing: bytes, path: Path, stale: str) -> None:
         """Retain (never delete or serve) the core's own first mirror for ``stale``,
@@ -4045,7 +4052,9 @@ class _Run:
             fresh = True
         else:
             self._progress(entry.entry_id, "converting")
-            source = self.bound.download(entry.entry_id, control=self.control)
+            source = self.bound._download(
+                entry.entry_id, control=self.control, expected_cas_id=entry.cas_id
+            )
             scratch = self.bound.binding.scratch_root / "consumer"
             scratch.mkdir(parents=True, exist_ok=True)
             with tempfile.TemporaryDirectory(dir=scratch) as temporary:

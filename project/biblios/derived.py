@@ -483,6 +483,20 @@ class DerivedStore:
                 found[entry_id] = record
         return found
 
+    def has_rendering(self, entry_id: str, source: str, intended: str) -> bool:
+        """Corroborate a first-write grant with its saved rendering for this source."""
+        rows = self.conn.execute(
+            "SELECT document FROM checkpoints WHERE entry_id=? AND source_cas_id=?",
+            (entry_id, source),
+        )
+        for (saved,) in rows:
+            document = json.loads(saved)
+            if document.get("state") == "complete":
+                data = document["mirror"]["markdown"].encode("utf-8")
+                if hashlib.sha256(data).hexdigest() == intended:
+                    return True
+        return False
+
     def put(self, record: DerivedRecord) -> None:
         """Insert or replace one record; the caller holds the write transaction."""
         self.conn.execute(

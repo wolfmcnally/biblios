@@ -18,6 +18,10 @@ occurrences:
   ref: A pending replacement was reclaimed before the test inspected its retained
     mirror. Forced early and late drains on both candidates explained the different
     bytes.
+- date: '2026-12-19'
+  ref: Cleanup scheduled between two indexing passes could strand the first generated
+    mirror after an earlier source change. Forcing both orders distinguished a missing
+    grant from an innocent extra discovery pass.
 ---
 
 A scheduled cleanup can advance the storage epoch and discard the discovery watermark between two otherwise incremental passes. A full pass can then legitimately recheck a survivor without embedding it. Force the cutover on either side of the pass to distinguish rechecking from unintended provider work. Finish any pending replacement cleanup before measuring an unrelated incremental deletion. Keep the exact expected file list and embedding counts.

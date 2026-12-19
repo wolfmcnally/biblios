@@ -70,8 +70,11 @@ class BoundShelf(TableAccess):
     """An admitted consumer lifetime; close never closes a borrowed handle."""
 
     def __init__(self, binding: ShelfBinding, shelf: Shelf) -> None:
+        # Only a facade over the actual current binding follows an owner
+        # through a cutover. Never refresh a mismatched or stale declaration.
         self._binding = binding
         self._shelf = shelf
+        self._matches_owner = binding == self._owner_binding()
         self._closed = False
         self._active = 0
         self._lifecycle = Lock()
@@ -80,10 +83,24 @@ class BoundShelf(TableAccess):
         self._recovering = False
         """True only inside an explicit sweep, whose own reads pass a missing index."""
 
+    def _owner_binding(self) -> ShelfBinding:
+        current = self._shelf._current_binding()
+        if self._shelf._layout is not None:
+            return current
+        # For a directory the handle determines access. A facade still keeps
+        # its declared lifetime policy.
+        return replace(
+            current,
+            access="read-only" if self._shelf._handle.read_only else "read-write",
+            ownership=self._binding.ownership,
+        )
+
     @property
     def binding(self) -> ShelfBinding:
         """Current verified binding, including any completed local cutover."""
-        return self._shelf._layout or self._binding
+        if self._matches_owner and self._binding.expected_cas != self._shelf._cas:
+            return self._owner_binding()
+        return self._binding
 
     def cleanup_status(self) -> CleanupStatus:
         return self._read(self._shelf.cleanup_status, CallControl())
@@ -150,6 +167,8 @@ class BoundShelf(TableAccess):
     def _admit(self, *, write: bool = False, recover: bool = False) -> ShelfView:
         if self._closed or self._shelf._closed:
             raise ConsumerError("closed", stage="binding")
+        if not self._matches_owner:
+            raise ConsumerError("binding-mismatch", stage="binding")
         if write and self.binding.access != "read-write":
             raise ConsumerError("read-only", stage="binding")
         view = validate_handle(self.binding, self._shelf._handle)
@@ -281,8 +300,15 @@ class BoundShelf(TableAccess):
         return self._read(lambda: self._shelf.resolve(entry_id), control)
 
     def download(self, entry_id: str, *, control: CallControl = CallControl()) -> bytes:
+        return self._download(entry_id, control=control)
+
+    def _download(
+        self, entry_id: str, *, control: CallControl, expected_cas_id: str | None = None
+    ) -> bytes:
         def read() -> bytes:
             entry = self._shelf.resolve(entry_id)
+            if expected_cas_id is not None and entry.cas_id != expected_cas_id:
+                raise ConsumerError("stale-view", stage="index")
             data = self._shelf.download(entry_id)
             if (
                 entry.size != len(data)
