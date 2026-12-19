@@ -44,7 +44,11 @@ The caller supplies `ConsumerPipeline` with conversion, rendering, an exact embe
 
 Capture one completed donor view and nominate it for a destination. Same-shelf identity, live source, policy, ordered actual input digests and the committed donor view must agree. Missing or incompatible donors use ordinary work; stale or corrupt admission evidence refuses. The filename vector can also be reused when its complete embedding input matches. Destination rows remain independent after donor deletion.
 
-Completed provider results and actual index commits survive restart. An uncertain dispatch requires explicit reconciliation and retry; a completed replay validates the real destination instead of silently repairing changed state. `bring_current` removes obsolete index members and advances the watermark as entries settle. The writer's separate `checkpoint` prepares dynamic read-only access. Source distributions include a runnable `examples/consumer_binding.py` example with deterministic local providers.
+Keep the original request and operation ID. A retry after a lost reply returns the recorded outcome even if another edit has since taken effect. Use a fresh read or search for current content. During publication, search withholds the affected entry and reads can report `commit-in-flight` or `commit-during-read`. Other entries remain available. Reconcile uncertain provider work before retrying it.
+
+Each file commits independently. An interrupted pass can replay the entries it accepted before stopping. Check `yielded` and `pending_stages`, then use a fresh ID for remaining work. On `stage-cleanup-required`, retry the original request to finish cleanup. If you authenticate stages, record the acceptance and resume with your authority. Upgrade writers together after resolving outstanding work.
+
+The writer's separate `checkpoint` prepares dynamic read-only access. Source distributions include a runnable `examples/consumer_binding.py` example with deterministic local providers.
 
 ## Handle provider throttling
 

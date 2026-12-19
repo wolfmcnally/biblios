@@ -96,7 +96,7 @@ Every command requires `--shelf DIRECTORY`. Namespace paths refer to entries ins
 | `stat PATH` | Read a live entry. |
 | `tags PATH` | Read its tags. |
 | `set-tags PATH [--tag TAG] [--date NAME=VALUE \| --clear-dates] [--operation-id ID]` | Replace tags. Omit date options to preserve dates, repeat `--date` to replace them, or use `--clear-dates` to remove all dates. |
-| `reconcile --config FILE --config-root ROOT` | Bring mirrors and index current with progress; optional repeated `--entry ENTRY_ID` after editing a mirror, and `--sweep` to find unobserved mirror edits. |
+| `reconcile --config FILE --config-root ROOT [--operation-id UUID]` | Bring mirrors and index current with progress. Repeat `--entry ENTRY_ID` for specific files or use `--sweep` to find unobserved mirror edits. |
 | `grant PATH` | Give a never-converted entry its first mirror at the next reconcile. |
 | `status` | Report index lag, revisions and maintained counts. |
 | `search QUERY [--limit N] [--no-rerank]` | Search one shelf or a stack. Use `--files-only` or `--include-rows` to set the scope explicitly. |
@@ -109,6 +109,8 @@ Every command requires `--shelf DIRECTORY`. Namespace paths refer to entries ins
 | `unseal` | Return to dynamic mode or repair an incomplete legacy seal. |
 
 `add`, `mkdir`, `update`, `rename`, `move`, `copy`, `remove`, `set-tags` and `grant` accept `--operation-id ID`. Save the ID and repeat the exact command to recover a lost reply. A keyed `set-tags` retry returns the original file's current entry after a move or later edit. It refuses a retired request or a conflict. Without the key, each call edits the file currently at the path.
+
+For `reconcile`, save a fresh UUID before starting a file pass. Supply it with `--operation-id` and repeat the same command after a lost reply. An existing receipt replays without setting up a provider or starting row work. A replay with `yielded` can contain just the files already accepted. Review pending work before starting a new pass with a new UUID. Omitting the option starts a fresh pass.
 
 For `grant`, use one nonempty ID per approval. A reply of `true` means the command granted permission. A reply of `false` means it added no permission. This includes a retry after indexing has used the grant. A different file at the same path cannot use the saved ID. On `operation-conflict`, inspect the file before deciding whether to grant it permission with a new ID.
 

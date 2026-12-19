@@ -199,6 +199,16 @@
       "with": "    if False:"
     }
   },
+  "pytest:project/tests/test_cli.py::test_a_keyed_reconcile_replays_before_provider_setup": {
+    "command": "./bin/test -n 0 'project/tests/test_cli.py::test_a_keyed_reconcile_replays_before_provider_setup' -q --tb=short",
+    "defect": "Probe the provider before checking for the existing receipt.",
+    "expect": "provider contacted on replay",
+    "plant": {
+      "path": "project/biblios/core.py",
+      "replace": "        pipeline = prepare() if prior is None else None",
+      "with": "        pipeline = prepare()"
+    }
+  },
   "pytest:project/tests/test_cli.py::test_console_and_module_entrypoints[console]": {
     "command": "./bin/test -n 0 'project/tests/test_cli.py::test_console_and_module_entrypoints[console]' -q",
     "defect": "Rename the exposed drain operation without changing the implementation.",
@@ -528,33 +538,33 @@
     }
   },
   "pytest:project/tests/test_donor.py::test_a_nominated_duplicate_reuses_its_name_row_only_for_a_complete_identical_input[different-name]": {
-    "command": "./bin/test -n 0 'project/tests/test_donor.py::test_a_nominated_duplicate_reuses_its_name_row_only_for_a_complete_identical_input[different-name]' -q",
+    "command": "./bin/test -n 0 'project/tests/test_donor.py::test_a_nominated_duplicate_reuses_its_name_row_only_for_a_complete_identical_input[different-name]' -q --tb=short",
     "defect": "Misclassify a donor's processed logical retirement.",
-    "expect": "assert",
+    "expect": "unconverted",
     "plant": {
       "path": "project/biblios/core.py",
-      "replace": "            self._report(entry_id, \"removed\", stage_sha256=stage.stage_sha256)",
-      "with": "            self._report(entry_id, \"unconverted\", stage_sha256=stage.stage_sha256)"
+      "replace": "            item = EntryOutcome(entry_id, \"removed\", stage_sha256=stage.stage_sha256)",
+      "with": "            item = EntryOutcome(entry_id, \"unconverted\", stage_sha256=stage.stage_sha256)"
     }
   },
   "pytest:project/tests/test_donor.py::test_a_nominated_duplicate_reuses_its_name_row_only_for_a_complete_identical_input[identical]": {
-    "command": "./bin/test -n 0 'project/tests/test_donor.py::test_a_nominated_duplicate_reuses_its_name_row_only_for_a_complete_identical_input[identical]' -q",
+    "command": "./bin/test -n 0 'project/tests/test_donor.py::test_a_nominated_duplicate_reuses_its_name_row_only_for_a_complete_identical_input[identical]' -q --tb=short",
     "defect": "Misclassify a donor's processed logical retirement.",
-    "expect": "assert",
+    "expect": "unconverted",
     "plant": {
       "path": "project/biblios/core.py",
-      "replace": "            self._report(entry_id, \"removed\", stage_sha256=stage.stage_sha256)",
-      "with": "            self._report(entry_id, \"unconverted\", stage_sha256=stage.stage_sha256)"
+      "replace": "            item = EntryOutcome(entry_id, \"removed\", stage_sha256=stage.stage_sha256)",
+      "with": "            item = EntryOutcome(entry_id, \"unconverted\", stage_sha256=stage.stage_sha256)"
     }
   },
   "pytest:project/tests/test_donor.py::test_a_nominated_duplicate_reuses_its_name_row_only_for_a_complete_identical_input[path-in-name-input]": {
-    "command": "./bin/test -n 0 'project/tests/test_donor.py::test_a_nominated_duplicate_reuses_its_name_row_only_for_a_complete_identical_input[path-in-name-input]' -q",
+    "command": "./bin/test -n 0 'project/tests/test_donor.py::test_a_nominated_duplicate_reuses_its_name_row_only_for_a_complete_identical_input[path-in-name-input]' -q --tb=short",
     "defect": "Misclassify a donor's processed logical retirement.",
-    "expect": "assert",
+    "expect": "unconverted",
     "plant": {
       "path": "project/biblios/core.py",
-      "replace": "            self._report(entry_id, \"removed\", stage_sha256=stage.stage_sha256)",
-      "with": "            self._report(entry_id, \"unconverted\", stage_sha256=stage.stage_sha256)"
+      "replace": "            item = EntryOutcome(entry_id, \"removed\", stage_sha256=stage.stage_sha256)",
+      "with": "            item = EntryOutcome(entry_id, \"unconverted\", stage_sha256=stage.stage_sha256)"
     }
   },
   "pytest:project/tests/test_donor.py::test_donor_eligibility_uses_actual_ordered_inputs_and_current_same_shelf_view[missing]": {
@@ -785,6 +795,176 @@
       "path": "project/biblios/derived.py",
       "replace": "if prior is not None and prior != document:",
       "with": "if False:"
+    }
+  },
+  "pytest:project/tests/test_mirror_ownership.py::test_a_direct_edit_survives_the_interrupted_publication[after-commit]": {
+    "command": "./bin/test -n 0 'project/tests/test_mirror_ownership.py::test_a_direct_edit_survives_the_interrupted_publication[after-commit]' -q --tb=short",
+    "defect": "Retry the exchange despite an already changed committed index.",
+    "expect": "recovery retried the exchange after the index committed",
+    "plant": {
+      "path": "project/biblios/core.py",
+      "replace": "                    and record.index_digest != stage.entry.indexed_sha256",
+      "with": "                    and False"
+    }
+  },
+  "pytest:project/tests/test_mirror_ownership.py::test_a_direct_edit_survives_the_interrupted_publication[before-exchange]": {
+    "command": "./bin/test -n 0 'project/tests/test_mirror_ownership.py::test_a_direct_edit_survives_the_interrupted_publication[before-exchange]' -q --tb=short",
+    "defect": "Forget to recheck which version was displaced when recovering a swap.",
+    "expect": "recovery displaced the intervening edit",
+    "plant": {
+      "path": "project/biblios/mirrors.py",
+      "replace": "    if expected is not None and path.with_suffix(\".partial\").exists():",
+      "with": "    if False:"
+    }
+  },
+  "pytest:project/tests/test_mirror_ownership.py::test_a_lost_acceptance_commit_reply_uses_the_saved_outcome": {
+    "command": "./bin/test -n 0 'project/tests/test_mirror_ownership.py::test_a_lost_acceptance_commit_reply_uses_the_saved_outcome' -q --tb=short",
+    "defect": "Propagate a lost commit reply without consulting the saved entry.",
+    "expect": "lost reply hid a durable acceptance",
+    "plant": {
+      "path": "project/biblios/core.py",
+      "replace": "            if not committed:\n                raise\n\n    def _accept(",
+      "with": "            if True:\n                raise\n\n    def _accept("
+    }
+  },
+  "pytest:project/tests/test_mirror_ownership.py::test_a_mirror_read_cannot_cross_an_unaccepted_exchange[after]": {
+    "command": "./bin/test -n 0 'project/tests/test_mirror_ownership.py::test_a_mirror_read_cannot_cross_an_unaccepted_exchange[after]' -q --tb=short",
+    "defect": "Let a reader treat an in-flight mirror as a direct user edit.",
+    "expect": "read returned unaccepted mirror text",
+    "plant": {
+      "path": "project/biblios/search.py",
+      "replace": "        if record.served_seq % 2:\n            raise MirrorUnavailable(\"commit-in-flight\", entry.entry_id)",
+      "with": "        if False:\n            raise MirrorUnavailable(\"commit-in-flight\", entry.entry_id)"
+    }
+  },
+  "pytest:project/tests/test_mirror_ownership.py::test_a_mirror_read_cannot_cross_an_unaccepted_exchange[before]": {
+    "command": "./bin/test -n 0 'project/tests/test_mirror_ownership.py::test_a_mirror_read_cannot_cross_an_unaccepted_exchange[before]' -q --tb=short",
+    "defect": "Omit the second record check after the reader opens the file.",
+    "expect": "read returned unaccepted mirror text",
+    "plant": {
+      "path": "project/biblios/search.py",
+      "replace": "        if store.record(entry.entry_id) != record:",
+      "with": "        if False:"
+    }
+  },
+  "pytest:project/tests/test_mirror_ownership.py::test_a_resumed_acceptance_survives_both_lost_replies": {
+    "command": "./bin/test -n 0 'project/tests/test_mirror_ownership.py::test_a_resumed_acceptance_survives_both_lost_replies' -q --tb=short",
+    "defect": "Omit the resumer\u2019s separate acceptance before returning its result.",
+    "expect": "acknowledgment erased the resumer's committed outcome",
+    "plant": {
+      "path": "project/biblios/core.py",
+      "replace": "            if self.request.operation_id != stage.operation_id:\n                item = replace(item, embedded=0, reused=0)",
+      "with": "            if False:\n                item = replace(item, embedded=0, reused=0)"
+    }
+  },
+  "pytest:project/tests/test_mirror_ownership.py::test_a_visible_first_mirror_is_not_proof_of_a_directory_flush": {
+    "command": "./bin/test -n 0 'project/tests/test_mirror_ownership.py::test_a_visible_first_mirror_is_not_proof_of_a_directory_flush' -q --tb=short",
+    "defect": "Use visibility alone to trust an earlier creation.",
+    "expect": "accepted the first mirror with no durable name",
+    "plant": {
+      "path": "project/biblios/core.py",
+      "replace": "        elif own_staged:",
+      "with": "        elif False:"
+    }
+  },
+  "pytest:project/tests/test_mirror_ownership.py::test_an_index_write_must_be_read_back_before_acceptance": {
+    "command": "./bin/test -n 0 'project/tests/test_mirror_ownership.py::test_an_index_write_must_be_read_back_before_acceptance' -q --tb=short",
+    "defect": "Skip the readback of committed vectors before acceptance.",
+    "expect": "accepted rows absent from the committed index",
+    "plant": {
+      "path": "project/biblios/core.py",
+      "replace": "                    if not self._indexed_as(conn, entry.entry_id, stage):",
+      "with": "                    if False:"
+    }
+  },
+  "pytest:project/tests/test_mirror_ownership.py::test_an_interrupted_batch_keeps_only_its_committed_surviving_results": {
+    "command": "./bin/test -n 0 'project/tests/test_mirror_ownership.py::test_an_interrupted_batch_keeps_only_its_committed_surviving_results' -q --tb=short",
+    "defect": "Lose the redaction flag when assembling the accepted fragments.",
+    "expect": "lost the accepted prefix of an interrupted batch",
+    "plant": {
+      "path": "project/biblios/core.py",
+      "replace": "            redacted=any(step.redacted for step in steps),",
+      "with": "            redacted=False,"
+    }
+  },
+  "pytest:project/tests/test_mirror_ownership.py::test_an_interrupted_update_publishes_once_and_preserves_later_edits[accepted]": {
+    "command": "./bin/test -n 0 'project/tests/test_mirror_ownership.py::test_an_interrupted_update_publishes_once_and_preserves_later_edits[accepted]' -q --tb=short",
+    "defect": "Re-enter publication after a lost final receipt.",
+    "expect": "recovery committed the index twice",
+    "plant": {
+      "path": "project/biblios/core.py",
+      "replace": "            return self._interrupted_result()",
+      "with": "            return None"
+    }
+  },
+  "pytest:project/tests/test_mirror_ownership.py::test_an_interrupted_update_publishes_once_and_preserves_later_edits[after]": {
+    "command": "./bin/test -n 0 'project/tests/test_mirror_ownership.py::test_an_interrupted_update_publishes_once_and_preserves_later_edits[after]' -q --tb=short",
+    "defect": "Write the file again even if the exact committed rows are already present.",
+    "expect": "recovery committed the index twice",
+    "plant": {
+      "path": "project/biblios/core.py",
+      "replace": "                elif not indexed:",
+      "with": "                else:"
+    }
+  },
+  "pytest:project/tests/test_mirror_ownership.py::test_an_interrupted_update_publishes_once_and_preserves_later_edits[before]": {
+    "command": "./bin/test -n 0 'project/tests/test_mirror_ownership.py::test_an_interrupted_update_publishes_once_and_preserves_later_edits[before]' -q --tb=short",
+    "defect": "Forget which request owned the stage when returning it after resume.",
+    "expect": "recovery committed the index twice",
+    "plant": {
+      "path": "project/biblios/core.py",
+      "replace": "        return stage if self._accept(prepared, stage, rows) else None",
+      "with": "        return replace(stage, operation_id=\"\") if self._accept(prepared, stage, rows) else None"
+    }
+  },
+  "pytest:project/tests/test_mirror_ownership.py::test_an_interrupted_update_publishes_once_and_preserves_later_edits[cleanup]": {
+    "command": "./bin/test -n 0 'project/tests/test_mirror_ownership.py::test_an_interrupted_update_publishes_once_and_preserves_later_edits[cleanup]' -q --tb=short",
+    "defect": "Close the interrupted receipt without settling its matching temporary stage.",
+    "expect": "accepted stage still blocks later removal",
+    "plant": {
+      "path": "project/biblios/core.py",
+      "replace": "        self._settle_accepted(result)\n        with transaction(self.derived.conn):",
+      "with": "        with transaction(self.derived.conn):"
+    }
+  },
+  "pytest:project/tests/test_mirror_ownership.py::test_an_interrupted_update_publishes_once_and_preserves_later_edits[exchange]": {
+    "command": "./bin/test -n 0 'project/tests/test_mirror_ownership.py::test_an_interrupted_update_publishes_once_and_preserves_later_edits[exchange]' -q --tb=short",
+    "defect": "Treat an already visible replacement as complete without finishing retention.",
+    "expect": "the displaced version was stranded",
+    "plant": {
+      "path": "project/biblios/core.py",
+      "replace": "                    finish_mirror(path, provenance, expected=prepared.expected_exchange)",
+      "with": "                    pass"
+    }
+  },
+  "pytest:project/tests/test_mirror_ownership.py::test_an_interrupted_update_publishes_once_and_preserves_later_edits[refusal]": {
+    "command": "./bin/test -n 0 'project/tests/test_mirror_ownership.py::test_an_interrupted_update_publishes_once_and_preserves_later_edits[refusal]' -q --tb=short",
+    "defect": "Omit the acceptance from the returned receipt when cleanup fails.",
+    "expect": "cleanup refusal concealed the committed update",
+    "plant": {
+      "path": "project/biblios/core.py",
+      "replace": "            self.outcomes.append(replace(item, code=\"stage-cleanup-required\", cause=error))",
+      "with": "            self.accepted.pop()\n            self.outcomes.append(replace(item, code=\"stage-cleanup-required\", cause=error))"
+    }
+  },
+  "pytest:project/tests/test_mirror_ownership.py::test_an_interrupted_update_publishes_once_and_preserves_later_edits[superseded]": {
+    "command": "./bin/test -n 0 'project/tests/test_mirror_ownership.py::test_an_interrupted_update_publishes_once_and_preserves_later_edits[superseded]' -q --tb=short",
+    "defect": "Discard each acceptance before the final operation result is known.",
+    "expect": "retry replaced a subsequent edit",
+    "plant": {
+      "path": "project/biblios/core.py",
+      "replace": "            self._record_acceptance(step)\n",
+      "with": "            pass\n"
+    }
+  },
+  "pytest:project/tests/test_mirror_ownership.py::test_mirror_recovery_retries_directory_flushes_before_acceptance": {
+    "command": "./bin/test -n 0 'project/tests/test_mirror_ownership.py::test_mirror_recovery_retries_directory_flushes_before_acceptance' -q --tb=short",
+    "defect": "Treat a visible interrupted publication as already flushed.",
+    "expect": "accepted an unflushed mirror on retry",
+    "plant": {
+      "path": "project/biblios/mirrors.py",
+      "replace": "    _sync_existing(path, path.stem, provenance.store)\n    return retained",
+      "with": "    return retained"
     }
   },
   "pytest:project/tests/test_progress.py::test_a_named_pass_keeps_unrelated_yielded_work_visible": {

@@ -15,6 +15,12 @@ occurrences:
 - date: '2026-12-18'
   ref: "searchable-live-tables \u2014 an explicit sweep silently skipped its row pass\
     \ on contention"
+- date: '2026-12-19'
+  ref: "A later accepted edit restored the first writer\u2019s original bytes before\
+    \ that writer retried its interrupted mirror operation"
+- date: '2026-12-19'
+  ref: "A caller acknowledged a resumed edit between the lost acceptance and the explicit\
+    \ resumer\u2019s retry"
 ---
 
 An ordinary pass can commit its file result before it considers pending rows. A test that covers each call alone cannot tell whether another caller can make that result disappear or skip an explicitly requested row check. Pause on both sides of the handoff. Check the original reply, the replay under the same operation ID and the outstanding work in each store. An explicit sweep must reveal a refusal even when a separate file receipt can be recovered.

@@ -758,19 +758,21 @@ def readable_mirror(shelf: Shelf, entry: Entry) -> tuple[str, str]:
     )
     from biblios.mirrors import digest as sha256
 
-    record = None
     store = read_derived(shelf.palace_store)
-    if store is not None:
-        try:
-            record = store.record(entry.entry_id)
-        finally:
-            store.close()
-    if record is None or not record.converted:
+    if store is None:
         raise MirrorUnavailable("mirror-unavailable", entry.entry_id)
-    if record.source_cas_id != entry.cas_id:
-        raise MirrorUnavailable("pending-conversion", entry.entry_id)
     try:
+        record = store.record(entry.entry_id)
+        if record is None or not record.converted:
+            raise MirrorUnavailable("mirror-unavailable", entry.entry_id)
+        if record.source_cas_id != entry.cas_id:
+            raise MirrorUnavailable("pending-conversion", entry.entry_id)
+        # An exchange during publication must never look like a direct user edit.
+        if record.served_seq % 2:
+            raise MirrorUnavailable("commit-in-flight", entry.entry_id)
         data = read_mirror(shelf.mirror_path(entry.entry_id), shelf.mirror_root)
+        if store.record(entry.entry_id) != record:
+            raise MirrorUnavailable("commit-during-read", entry.entry_id)
         if data is None:
             raise MirrorInvalid("mirror-missing")
         found = sha256(data)
@@ -785,6 +787,8 @@ def readable_mirror(shelf: Shelf, entry: Entry) -> tuple[str, str]:
         raise MirrorUnavailable(error.code, entry.entry_id) from None
     except UnicodeDecodeError:
         raise MirrorUnavailable("mirror-unicode-invalid", entry.entry_id) from None
+    finally:
+        store.close()
 
 
 class MirrorUnavailable(BibliosError):

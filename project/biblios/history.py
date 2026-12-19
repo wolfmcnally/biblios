@@ -492,11 +492,12 @@ def _redact_ledgers(binding: ShelfBinding, selected) -> None:
         return
     store = DerivedStore(binding.palace_root, read_only=False)
     with closing(store.conn):
-        rows = store.conn.execute(
-            "SELECT operation_id, result FROM operations WHERE result IS NOT NULL"
-        ).fetchall()
         with transaction(store.conn):
-            for operation_id, document in rows:
+            rows = store.conn.execute(
+                "SELECT 'operations', rowid, result FROM operations WHERE result IS NOT NULL "
+                "UNION ALL SELECT 'operation_entries', position, result FROM operation_entries"
+            ).fetchall()
+            for table, position, document in rows:
                 value = json.loads(document)
                 entries = [item for item in value["entries"] if item["entry_id"] not in names]
                 accepted = [item for item in value["accepted"] if item["entry_id"] not in names]
@@ -506,8 +507,8 @@ def _redact_ledgers(binding: ShelfBinding, selected) -> None:
                     continue
                 value.update(entries=entries, accepted=accepted, redacted=True)
                 store.conn.execute(
-                    "UPDATE operations SET result=? WHERE operation_id=?",
-                    (json.dumps(value, sort_keys=True), operation_id),
+                    f"UPDATE {table} SET result=? WHERE rowid=?",
+                    (json.dumps(value, sort_keys=True), position),
                 )
         _compact(store.conn)
 
@@ -540,6 +541,7 @@ ID_COLUMNS = {
     ("derived", "cancellations", "stage_canonical"): "scrub",
     ("derived", "cancellation_chain", "request_canonical"): "scrub",
     ("derived", "operations", "result"): "ledger",
+    ("derived", "operation_entries", "result"): "ledger",
     ("volatile", "grants", "entry_id"): "key",
     ("volatile", "grants", "cas_id"): "scrub",
     ("volatile", "creation_intents", "entry_id"): "key",
@@ -599,6 +601,8 @@ NO_ID_COLUMNS = frozenset(
         ("derived", "meta", "value"),
         ("derived", "operations", "operation_id"),
         ("derived", "operations", "request_sha256"),
+        ("derived", "operation_entries", "operation_id"),
+        ("derived", "operation_entries", "position"),
         ("derived", "view", "key"),
         ("derived", "view", "value"),
         ("volatile", "coverage", "key"),

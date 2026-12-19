@@ -284,6 +284,475 @@ def test_an_update_serves_the_prior_mirror_until_publication_and_replays(seeded)
     assert replay.replayed and len(held.calls) == embedded, "replay embedded again"
 
 
+@pytest.mark.parametrize("start", ["before", "after"])
+def test_a_mirror_read_cannot_cross_an_unaccepted_exchange(seeded, monkeypatch, start):
+    """Pause either side of the reader's first record lookup, before the index commit."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    import palace.index
+
+    from biblios import core, mirrors
+    from biblios.search import MirrorUnavailable
+
+    fixture, pipeline, entry, _ = seeded
+    kept = _second(fixture, pipeline)
+    bound = fixture.bound
+    old = bound.read(entry).text
+    new = _edited("A revision still being served.")
+    ready, reading, swapped, finish = (threading.Event() for _ in range(4))
+    original, commit, read = core._Run._served_seq, palace.index.commit_plan, mirrors.read_mirror
+
+    def before_exchange(self, entry_id, *, odd):
+        if odd and start == "before":
+            ready.set()
+            assert reading.wait(20)
+        return original(self, entry_id, odd=odd)
+
+    def before_commit(**kwargs):
+        swapped.set()
+        assert finish.wait(20)
+        return commit(**kwargs)
+
+    def interleave(path, root):
+        if start == "before" and threading.current_thread() is threading.main_thread():
+            reading.set()
+            assert swapped.wait(20)
+        return read(path, root)
+
+    monkeypatch.setattr(core._Run, "_served_seq", before_exchange)
+    monkeypatch.setattr(palace.index, "commit_plan", before_commit)
+    monkeypatch.setattr(mirrors, "read_mirror", interleave)
+    with ThreadPoolExecutor(max_workers=1) as pool:
+        task = pool.submit(
+            bound.update_mirror,
+            pipeline,
+            entry,
+            operation_id=identifier(),
+            markdown=new,
+            expected_sha256=_sha(old.encode()),
+        )
+        try:
+            assert (ready if start == "before" else swapped).wait(20)
+            try:
+                bound.read(entry)
+            except ConsumerError as error:
+                assert error.code in ("commit-in-flight", "commit-during-read")
+            else:
+                raise AssertionError("read returned unaccepted mirror text")
+            with pytest.raises(MirrorUnavailable, match="commit-in-flight"):
+                bound._shelf.read(entry)
+            assert "tide tables" in bound.read(kept).text
+            assert _hits(fixture, "Harbour tide tables") == {kept}
+        finally:
+            finish.set()
+        assert task.result().outcome(entry).outcome == "searchable"
+    assert bound.read(entry).text == new
+
+
+@pytest.mark.parametrize(
+    "window", ["exchange", "before", "after", "cleanup", "refusal", "accepted", "superseded"]
+)
+def test_an_interrupted_update_publishes_once_and_preserves_later_edits(
+    seeded, monkeypatch, window
+):
+    import palace.index
+
+    from biblios import core, mirrors, pending_stages
+
+    class Interrupted(BaseException):
+        pass
+
+    fixture, pipeline, entry, _ = seeded
+    bound = fixture.bound
+    path = bound._shelf.mirror_path(entry)
+    old = path.read_bytes()
+    new = _edited("Changed lighting schedule.")
+    arguments = dict(operation_id=identifier(), markdown=new, expected_sha256=_sha(old))
+    bound.enable_vector_feed()
+    rename, commit, accept = mirrors._rename, palace.index.commit_plan, core._Run._accept
+    committed, accepted = [], []
+
+    def exchange(source, target, flag):
+        rename(source, target, flag)
+        if window == "exchange" and flag == "swap":
+            raise Interrupted
+
+    def publish(**kwargs):
+        if window == "before":
+            raise Interrupted
+        committed.append(commit(**kwargs))
+        if window == "after":
+            raise Interrupted
+
+    def finish(self, prepared, stage, rows):
+        accept(self, prepared, stage, rows)
+        accepted.append(stage.stage_sha256)
+        raise Interrupted
+
+    def interrupt_cleanup(*args):
+        if window == "refusal":
+            raise OSError("staging cleanup failed")
+        raise Interrupted
+
+    with monkeypatch.context() as fault:
+        fault.setattr(mirrors, "_rename", exchange)
+        fault.setattr(palace.index, "commit_plan", publish)
+        if window in ("cleanup", "refusal"):
+            fault.setattr(core, "_drop_stage", interrupt_cleanup)
+        else:
+            fault.setattr(core._Run, "_accept", finish)
+        if window == "refusal":
+            original = bound.update_mirror(pipeline, entry, **arguments)
+            assert original.accepted, "cleanup refusal concealed the committed update"
+            assert original.outcome(entry).code == "stage-cleanup-required"
+            accepted.append(original.accepted[0].stage_sha256)
+        else:
+            with pytest.raises(Interrupted):
+                bound.update_mirror(pipeline, entry, **arguments)
+    owner = fixture.reopen()
+    if window == "superseded":
+        changed = owner.update_mirror(
+            pipeline,
+            entry,
+            operation_id=identifier(),
+            markdown=old.decode(),
+            expected_sha256=_sha(new.encode()),
+        )
+        assert changed.outcome(entry).outcome == "searchable"
+    tip, calls = owner.vector_status().last_seq, len(pipeline.embedder.calls)
+
+    def observe(**kwargs):
+        committed.append(commit(**kwargs))
+
+    with monkeypatch.context() as monitor:
+        monitor.setattr(palace.index, "commit_plan", observe)
+        answer = owner.update_mirror(pipeline, entry, **arguments)
+    outcome = answer.outcome(entry)
+    assert outcome.outcome == "searchable"
+    assert path.read_bytes() == (old if window == "superseded" else new.encode()), (
+        "retry replaced a subsequent edit"
+    )
+    assert len(committed) == 1, "recovery committed the index twice"
+    assert len(pipeline.embedder.calls) == calls
+    if tip:
+        assert owner.vector_status().last_seq == tip
+    if accepted:
+        assert outcome.stage_sha256 == accepted[0] and answer.replayed
+    assert not pending_stages(owner).stages, "accepted stage still blocks later removal"
+    assert not path.with_suffix(".partial").exists(), "the displaced version was stranded"
+    assert old in {f.read_bytes() for f in retained_files(path.parent, entry)}
+    assert owner.update_mirror(pipeline, entry, **arguments).replayed
+
+
+@pytest.mark.parametrize("window", ["before-exchange", "after-commit"])
+def test_a_direct_edit_survives_the_interrupted_publication(seeded, monkeypatch, window):
+    """The displaced edit must go back. A later edit must never be exchanged again."""
+    import palace.index
+
+    from biblios import mirrors
+
+    fixture, pipeline, entry, _ = seeded
+    bound = fixture.bound
+    path = bound._shelf.mirror_path(entry)
+    edit = _edited("Edited by hand between saves.")
+    arguments = dict(
+        operation_id=identifier(),
+        markdown=_edited("Proposed schedule."),
+        expected_sha256=_sha(path.read_bytes()),
+    )
+    bound.enable_vector_feed()
+    rename, commit = mirrors._rename, palace.index.commit_plan
+
+    def exchange(source, target, flag):
+        if flag == "swap" and window == "before-exchange":
+            path.write_text(edit)
+            rename(source, target, flag)
+            raise KeyboardInterrupt
+        rename(source, target, flag)
+
+    def publish(**kwargs):
+        commit(**kwargs)
+        if window == "after-commit":
+            path.write_text(edit)
+            raise KeyboardInterrupt
+
+    with monkeypatch.context() as fault:
+        fault.setattr(mirrors, "_rename", exchange)
+        fault.setattr(palace.index, "commit_plan", publish)
+        with pytest.raises(KeyboardInterrupt):
+            bound.update_mirror(pipeline, entry, **arguments)
+    owner = fixture.reopen()
+    tip, calls = owner.vector_status().last_seq, len(pipeline.embedder.calls)
+    answer = owner.update_mirror(pipeline, entry, **arguments)
+    assert path.read_text() == edit, "recovery displaced the intervening edit"
+    assert owner.vector_status().last_seq == tip and len(pipeline.embedder.calls) == calls
+    if window == "before-exchange":
+        assert answer.outcome(entry).code == "mirror-changed-concurrently" and not answer.accepted
+    else:
+        assert answer.accepted, "recovery retried the exchange after the index committed"
+        assert (
+            owner.read(entry).text == edit and owner.read(entry).mirror_state == "pending-reindex"
+        )
+        assert owner.derive(pipeline, entry, operation_id=identifier()).accepted
+        assert owner.read(entry).mirror_state == "searchable"
+
+
+def test_a_resumed_acceptance_survives_both_lost_replies(seeded, monkeypatch):
+    """The originating edit and its explicit resumer each have one operation ID."""
+    from biblios import core, pending_stages, resume_stages
+    from tests.test_core import _Holding
+
+    fixture, pipeline, entry, _ = seeded
+    bound = fixture.bound
+    path = bound._shelf.mirror_path(entry)
+    holding = _Holding()
+    holding.release = True
+    edit = dict(
+        operation_id=identifier(),
+        markdown=_edited("Adjusted schedule."),
+        expected_sha256=_sha(path.read_bytes()),
+        authority=holding,
+    )
+    resume = dict(
+        operation_id=identifier(), entry_ids=(entry,), pipeline=pipeline, authority=holding
+    )
+    accept = core._Run._accept
+
+    def stop(*args):
+        raise KeyboardInterrupt
+
+    def lost(*args):
+        accept(*args)
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as fault:
+        fault.setattr(core._Run, "_accept", stop)
+        with pytest.raises(KeyboardInterrupt):
+            bound.update_mirror(pipeline, entry, **edit)
+        [stage] = pending_stages(bound).stages
+        calls = len(pipeline.embedder.calls)
+        fault.setattr(core._Run, "_accept", lost)
+        with pytest.raises(KeyboardInterrupt):
+            resume_stages(fixture.reopen(), **resume)
+    owner = fixture.reopen()
+    initial = owner.update_mirror(pipeline, entry, **edit)
+    assert initial.replayed and initial.accepted[0].stage_sha256 == stage.stage_sha256
+    assert initial.provider_calls == 1 and initial.outcome(entry).embedded > 0, (
+        "resumption lost the original provider work"
+    )
+    assert pending_stages(owner).stages, "replay consumed the caller's outstanding acknowledgment"
+    holding.head.add(stage.stage_sha256)
+    done = resume_stages(owner, identifier(), (entry,), pipeline=pipeline, authority=holding)
+    assert not pending_stages(owner).stages and not done.accepted
+    replay = resume_stages(fixture.reopen(), **resume)
+    assert replay.replayed and replay.accepted == initial.accepted, (
+        "acknowledgment erased the resumer's committed outcome"
+    )
+    assert replay.provider_calls == 0 and len(pipeline.embedder.calls) == calls
+    assert len(holding.promoted) == 1
+
+
+def test_an_interrupted_batch_keeps_only_its_committed_surviving_results(tmp_path, monkeypatch):
+    """A later deletion redacts the partial receipt without repeating either earlier publication."""
+    from biblios import core, open_shelf
+
+    class Interrupted(BaseException):
+        pass
+
+    owner, settings = make_shelf(tmp_path)
+    key = identifier()
+    model = HashEmbedder()
+    finish = core._Run._accept
+    accepted = []
+
+    def stop(self, prepared, stage, rows):
+        finish(self, prepared, stage, rows)
+        accepted.append(self.outcomes[-1])
+        if len(accepted) == 2:
+            raise Interrupted
+
+    with owner:
+        targets = tuple(
+            owner.add(f"note{n}.txt", f"Index note number {n}".encode()).entry_id for n in range(3)
+        )
+        request = dict(operation_id=key, entry_ids=targets, embedder=model)
+        with monkeypatch.context() as fault:
+            fault.setattr(core._Run, "_accept", stop)
+            with pytest.raises(Interrupted):
+                owner.reconcile(settings, **request)
+    removed, kept = accepted
+    with open_shelf(owner.root) as recovered:
+        name = recovered.resolve(removed.entry_id).path
+        payload = recovered.download(removed.entry_id)
+        recovered.remove(name)
+    with open_shelf(owner.root) as fresh:
+        calls = len(model.calls)
+        reply = fresh.reconcile(settings, **request)
+        assert reply.replayed and reply.yielded and reply.redacted, (
+            "lost the accepted prefix of an interrupted batch"
+        )
+        assert reply.entries == (kept,) and len(model.calls) == calls
+        assert [item.stage_sha256 for item in reply.accepted] == [kept.stage_sha256]
+        for file in fresh.root.rglob("*"):
+            if file.is_file():
+                data = file.read_bytes()
+                assert payload not in data and name.encode() not in data
+                # Castle reserves retired entry IDs against reuse.
+                if file != fresh.root / "namespace" / "namespace.sqlite":
+                    assert removed.entry_id.encode() not in data, (
+                        "partial receipt retained an excised identifier"
+                    )
+        again = fresh.reconcile(settings, **request)
+        assert again == reply
+        with pytest.raises(ConsumerError, match="operation-conflict"):
+            fresh.reconcile(settings, embedder=model, entry_ids=(kept.entry_id,), operation_id=key)
+
+
+def test_an_index_write_must_be_read_back_before_acceptance(seeded, monkeypatch):
+    """A nominally successful write with the previous rows still present is not accepted."""
+    import palace.index
+
+    fixture, pipeline, entry, _ = seeded
+    bound = fixture.bound
+    old = bound.read(entry).text
+    new = _edited("Tidal generator repair.")
+    with monkeypatch.context() as fault:
+        fault.setattr(palace.index, "commit_plan", lambda **kwargs: None)
+        answer = bound.update_mirror(
+            pipeline,
+            entry,
+            operation_id=identifier(),
+            markdown=new,
+            expected_sha256=_sha(old.encode()),
+        )
+    assert answer.outcome(entry).outcome == "recovery-required" and not answer.accepted, (
+        "accepted rows absent from the committed index"
+    )
+    again = fixture.reopen()
+    before = len(pipeline.embedder.calls)
+    assert (
+        again.derive(pipeline, entry, operation_id=identifier()).outcome(entry).outcome
+        == "searchable"
+    )
+    assert len(pipeline.embedder.calls) == before
+    assert again.read(entry).text == new
+    assert _hits(fixture, "Tidal generator repair") == {entry}
+
+
+def test_a_visible_first_mirror_is_not_proof_of_a_directory_flush(seeded, monkeypatch):
+    import os
+
+    fixture, pipeline, _, calls = seeded
+    bound = fixture.bound
+    entry = bound.curate(
+        fixture.request("fresh.txt", b"First version.")
+    ).mutation.affected_entry_ids[0]
+    path = bound._shelf.mirror_path(entry)
+    sync = os.fsync
+
+    def fail(fd):
+        if path.is_file() and os.path.samestat(path.parent.stat(), os.fstat(fd)):
+            raise OSError("unconfirmed mirror name")
+        sync(fd)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(os, "fsync", fail)
+        first = bound.derive(pipeline, entry, operation_id=identifier())
+        assert path.is_file() and not first.accepted
+        before = len(calls), len(pipeline.embedder.calls)
+        retry = fixture.reopen().derive(pipeline, entry, operation_id=identifier())
+        assert not retry.accepted, "accepted the first mirror with no durable name"
+        assert (len(calls), len(pipeline.embedder.calls)) == before
+    owner = fixture.reopen()
+    assert owner.derive(pipeline, entry, operation_id=identifier()).accepted
+    assert "First version." in owner.read(entry).text
+    assert len(calls) == before[0]
+
+
+def test_a_lost_acceptance_commit_reply_uses_the_saved_outcome(seeded, monkeypatch):
+    import sqlite3
+    from contextlib import contextmanager
+
+    from biblios import core, pending_stages
+
+    fixture, pipeline, entry, _ = seeded
+    bound = fixture.bound
+    key = identifier()
+    arguments = dict(
+        operation_id=key,
+        markdown=_edited("Revised schedule."),
+        expected_sha256=_sha(bound._shelf.mirror_path(entry).read_bytes()),
+    )
+    transaction = core.transaction
+    interrupted = []
+
+    @contextmanager
+    def lose_reply(conn):
+        with transaction(conn):
+            yield conn
+        if (
+            not interrupted
+            and conn.execute(
+                "SELECT 1 FROM sqlite_master WHERE name='operation_entries'"
+            ).fetchone()
+            and conn.execute(
+                "SELECT result FROM operation_entries WHERE operation_id=?", (key,)
+            ).fetchone()
+        ):
+            interrupted.append(True)
+            raise sqlite3.OperationalError("lost acknowledgment")
+
+    with monkeypatch.context() as fault:
+        fault.setattr(core, "transaction", lose_reply)
+        answer = bound.update_mirror(pipeline, entry, **arguments)
+    assert interrupted and answer.accepted, "lost reply hid a durable acceptance"
+    owner = fixture.reopen()
+    replay = owner.update_mirror(pipeline, entry, **arguments)
+    assert replay.replayed and replay.accepted == answer.accepted
+    assert not pending_stages(owner).stages and owner.read(entry).text == arguments["markdown"]
+
+
+def test_mirror_recovery_retries_directory_flushes_before_acceptance(seeded, monkeypatch):
+    import os
+
+    from biblios.mirrors import retention_directory
+
+    fixture, pipeline, entry, _ = seeded
+    current = fixture.bound
+    path = current._shelf.mirror_path(entry)
+    records = retention_directory(fixture.binding.palace_root, entry)
+    sync = os.fsync
+
+    def fail(fd):
+        if directory.is_dir() and os.path.samestat(directory.stat(), os.fstat(fd)):
+            raise OSError("unsynced mirror publication")
+        sync(fd)
+
+    for directory in (path.parent, records, records.parent):
+        old = path.read_bytes()
+        new = _edited(f"Replacing the {directory.name} copy.")
+        with monkeypatch.context() as fault:
+            fault.setattr(os, "fsync", fail)
+            first = current.update_mirror(
+                pipeline, entry, operation_id=identifier(), markdown=new, expected_sha256=_sha(old)
+            )
+            assert first.outcome(entry).outcome == "recovery-required", (
+                "acknowledged a mirror without a directory flush"
+            )
+            current = fixture.reopen()
+            calls = len(pipeline.embedder.calls)
+            retry = current.derive(pipeline, entry, operation_id=identifier())
+            assert retry.outcome(entry).outcome == "recovery-required", (
+                "accepted an unflushed mirror on retry"
+            )
+        current = fixture.reopen()
+        final = current.derive(pipeline, entry, operation_id=identifier())
+        assert final.outcome(entry).outcome == "searchable"
+        assert len(pipeline.embedder.calls) == calls
+        assert current.read(entry).text == new
+        assert old in {f.read_bytes() for f in retained_files(path.parent, entry)}
+
+
 def test_an_edit_racing_a_failed_update_is_kept(seeded, monkeypatch) -> None:
     """Failure mode: a failed update, or its later resumption, overwrites an edit made
     after the exchange, or loses the bytes the exchange displaced."""

@@ -23,7 +23,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
-from biblios.control import ConsumerError
+from biblios.control import ConsumerError, sync_directory
 from biblios.derived import StatIdentity
 
 if TYPE_CHECKING:
@@ -300,12 +300,28 @@ def _unattributed(store: Path, files: list[Path]) -> int:
     return sum(1 for file in files if retention_record(store, file) is None)
 
 
+def _sync_records(directory: Path) -> None:
+    # Both the per-entry directory and its parent can be new on first retention.
+    sync_directory(directory)
+    sync_directory(directory.parent)
+    sync_directory(directory.parent.parent)
+
+
+def _sync_existing(path: Path, entry_id: str, store: Path) -> None:
+    """Visible names on a retry do not prove the earlier flushes completed."""
+    sync_directory(path.parent)
+    records = retention_directory(store, entry_id)
+    if records.is_dir():
+        _sync_records(records)
+
+
 def _record_retention(target: Path, entry_id: str, provenance: Provenance) -> None:
     """Write the record after the no-replace retention it describes.
 
     The bytes are kept first; an interruption before this write leaves a retained file
     with no record, which status reports as unattributed and nothing infers.
     """
+    sync_directory(target.parent)
     directory = retention_directory(provenance.store, entry_id)
     directory.mkdir(parents=True, exist_ok=True)
     document = {
@@ -326,6 +342,7 @@ def _record_retention(target: Path, entry_id: str, provenance: Provenance) -> No
         stream.flush()
         os.fsync(stream.fileno())
     os.replace(partial, path)
+    _sync_records(directory)
 
 
 def classify(
@@ -455,6 +472,8 @@ def record_retention_once(target: Path, entry_id: str, provenance: Provenance) -
     between its rename and the record; an existing record is never rewritten."""
     if retention_record(provenance.store, target) is None:
         _record_retention(target, entry_id, provenance)
+    else:
+        _sync_existing(target, entry_id, provenance.store)
 
 
 def _retain(
@@ -515,17 +534,14 @@ def _staging(provenance: Provenance, reason: str = "staging-discarded") -> Prove
     )
 
 
-def _discard_own(
-    partial: Path, data: bytes, entry_id: str, provenance: Provenance
-) -> tuple[Path, ...]:
+def _discard_own(partial: Path, entry_id: str, provenance: Provenance) -> None:
     """Move an unused staging file to a retained name; never delete it.
 
     Comparing bytes and then deleting is not atomic: a writer holding the file open, or
     one that renamed over it, would lose its bytes. Retention keeps whatever is there.
     """
-    if not partial.exists() or partial.is_symlink():
-        return ()
-    return (_retain(partial, partial.parent, entry_id, _staging(provenance)),)
+    if partial.exists() and not partial.is_symlink():
+        _retain(partial, partial.parent, entry_id, _staging(provenance))
 
 
 def _retain_interrupted(path: Path, entry_id: str, provenance: Provenance) -> tuple[Path, ...]:
@@ -551,6 +567,28 @@ def _retain_interrupted(path: Path, entry_id: str, provenance: Provenance) -> tu
         provenance.revision,
     )
     return (_retain(partial, path.parent, entry_id, interrupted),)
+
+
+def _check_exchange(path: Path, expected: str, provenance: Provenance) -> None:
+    """Check the displaced bytes even on a restart just after the swap."""
+    partial = path.with_suffix(".partial")
+    if partial.is_symlink():
+        raise ConsumerError("artifact-outside-domain", stage="index")
+    if digest(partial.read_bytes()) != expected:
+        _rename(partial, path, "swap")
+        _discard_own(partial, path.stem, provenance)
+        raise ConsumerError("mirror-changed-concurrently", stage="index")
+
+
+def finish_mirror(
+    path: Path, provenance: Provenance, *, expected: str | None = None
+) -> tuple[Path, ...]:
+    """Finish an interrupted exchange without writing over any more recent edit."""
+    if expected is not None and path.with_suffix(".partial").exists():
+        _check_exchange(path, expected, provenance)
+    retained = _retain_interrupted(path, path.stem, provenance)
+    _sync_existing(path, path.stem, provenance.store)
+    return retained
 
 
 def discard_staged(path: Path, data: bytes, provenance: Provenance) -> tuple[Path, ...]:
@@ -580,31 +618,27 @@ def write_mirror(
         raise ConsumerError("artifact-outside-domain", stage="index")
     path.parent.mkdir(parents=True, exist_ok=True)
     wanted = digest(data)
-    interrupted = _retain_interrupted(path, entry_id, provenance)
     if path.is_file() and digest(path.read_bytes()) == wanted:
-        return WriteOutcome(path, wanted, interrupted)
+        return WriteOutcome(path, wanted, finish_mirror(path, provenance, expected=expected))
+    interrupted = _retain_interrupted(path, entry_id, provenance)
     partial, kept = _stage(path, data, entry_id, provenance)
     kept = interrupted + kept
     if expected is None:
         try:
             _rename(partial, path, "noreplace")
         except FileExistsError:
-            kept += _discard_own(partial, data, entry_id, provenance)
+            _discard_own(partial, entry_id, provenance)
             raise ConsumerError("mirror-changed-concurrently", stage="index") from None
+        sync_directory(path.parent)
         return WriteOutcome(path, wanted, kept)
     try:
         _rename(partial, path, "swap")
     except FileNotFoundError:
-        kept += _discard_own(partial, data, entry_id, provenance)
+        _discard_own(partial, entry_id, provenance)
         raise ConsumerError("mirror-changed-concurrently", stage="index") from None
-    displaced = partial.read_bytes()
-    if digest(displaced) == expected:
-        moved = _retain(partial, path.parent, entry_id, provenance)
-        return WriteOutcome(path, wanted, (*kept, moved))
-    # An edit intervened: put it back; what returned to staging is kept, never deleted.
-    _rename(partial, path, "swap")
-    kept += _discard_own(partial, data, entry_id, provenance)
-    raise ConsumerError("mirror-changed-concurrently", stage="index")
+    _check_exchange(path, expected, provenance)
+    moved = _retain(partial, path.parent, entry_id, provenance)
+    return WriteOutcome(path, wanted, (*kept, moved))
 
 
 def retire_mirror(
@@ -622,6 +656,7 @@ def retire_mirror(
     if path.is_symlink():
         raise ConsumerError("artifact-outside-domain", stage="index")
     if not path.exists():
+        _sync_existing(path, path.stem, provenance.store)
         return None
     target = _retain(path, path.parent, path.stem, provenance, label)
     if expected is None or digest(target.read_bytes()) == expected:
@@ -632,4 +667,5 @@ def retire_mirror(
         raise ConsumerError(
             "mirror-changed-concurrently", stage="index", effect="recovery-required"
         ) from None
+    sync_directory(path.parent)
     raise ConsumerError("mirror-changed-concurrently", stage="index")

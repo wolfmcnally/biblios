@@ -309,6 +309,50 @@ def test_search_row_scope(tmp_path, monkeypatch, capsys):
     ) == (mixed, files, files, files, mixed), "unexpected terminal or machine search results"
 
 
+def test_a_keyed_reconcile_replays_before_provider_setup(tmp_path, monkeypatch, capsys):
+    """A writer that lost its reply must still get its receipt during a provider outage."""
+    from uuid import uuid4
+
+    from biblios import ConsumerError
+
+    shelf, settings = make_shelf(tmp_path)
+    key = str(uuid4())
+    with shelf:
+        entry = shelf.add("once.txt", b"Already indexed text.").entry_id
+        request = dict(operation_id=key, entry_ids=(entry,))
+        result = shelf.reconcile(settings, embedder=HashEmbedder(), **request)
+        assert result.accepted
+    provider = HashEmbedder()
+    provider.probe_failure = "provider contacted on replay"
+    with open_shelf(shelf.root) as owner:
+        replay = owner.reconcile(settings, embedder=provider, **request)
+        assert replay.replayed and replay.accepted == result.accepted
+        with pytest.raises(ConsumerError, match="operation-conflict"):
+            owner.reconcile(settings, embedder=provider, operation_id=key, entry_ids=())
+    monkeypatch.setattr(
+        "palace.index.embedder_config.resolve_embedder",
+        lambda *args, **kwargs: pytest.fail("replay resolved a new provider"),
+    )
+    config = tmp_path / "config"
+    command = [
+        "reconcile",
+        "--shelf",
+        str(shelf.root),
+        "--config",
+        str(config / "settings.yaml"),
+        "--config-root",
+        str(config),
+        "--entry",
+        entry,
+        "--operation-id",
+        key,
+        "--json",
+    ]
+    assert cli.main(command) == 0
+    receipt = json.loads(capsys.readouterr().out)
+    assert receipt["replayed"] and receipt["accepted"] == [asdict(result.accepted[0])]
+
+
 def test_progress_binary_and_failure_streams(tmp_path, monkeypatch, capsysbinary):
     """Failure mode: progress contaminates JSON, bytes are recoded or an error returns success."""
     shelf = MagicMock(spec=Shelf)

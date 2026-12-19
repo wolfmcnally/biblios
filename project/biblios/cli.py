@@ -109,6 +109,7 @@ def _parser() -> argparse.ArgumentParser:
             command.add_argument("--config", type=Path, action="append", required=True)
             command.add_argument("--config-root", type=Path, required=True)
         if name == "reconcile":
+            command.add_argument("--operation-id", help="Saved file pass UUID for exact retry")
             command.add_argument(
                 "--entry",
                 action="append",
@@ -234,6 +235,7 @@ def _invoke(args: argparse.Namespace, resources: ExitStack) -> Any:
                 progress=_progress,
                 entry_ids=args.entry,
                 sweep=args.sweep,
+                **({"operation_id": args.operation_id} if args.operation_id is not None else {}),
             )
         case "verify" | "verify-seal" | "seal":
             return getattr(shelf, name.replace("-", "_"))()

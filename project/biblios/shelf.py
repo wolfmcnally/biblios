@@ -1022,7 +1022,7 @@ class Shelf(TableAccess):
 
         from biblios.consumer import BoundShelf
         from biblios.control import CallControl, ConsumerError
-        from biblios.core import BringCurrentRequest, bring_current
+        from biblios.core import BringCurrentRequest, _bring_current
         from biblios.errors import BibliosError
         from biblios.pipeline import ConsumerPipeline
         from biblios.representation import default_policy, drawbridge_converter, envelope_renderer
@@ -1031,9 +1031,6 @@ class Shelf(TableAccess):
             raise SealedShelfError("a sealed shelf is read-only; unseal it before reconciling")
         require_identity(self)
         with ExitStack() as step:
-            if embedder is None:
-                embedder, _ = resolve_embedder(self.palace_store, purpose="document")
-                step.callback(embedder.close)
             if not self._step_lock.acquire(blocking=False):
                 raise BibliosError(f"a reconcile step is already running on shelf {self.shelf_id}")
             # Keep seal admission closed through the transition to row work.
@@ -1047,24 +1044,31 @@ class Shelf(TableAccess):
                 and (self._row_worker is not None or self._row_lock.locked())
             ):
                 raise ConsumerError("row-worker-busy", stage="index")
-            embedder.probe()
-            pipeline = ConsumerPipeline(
-                converter=drawbridge_converter(settings),
-                renderer=envelope_renderer,
-                input_view=None,
-                policy=default_policy(),
-                embedder=embedder,
-                progress=progress,
-            )
+
+            def prepare() -> ConsumerPipeline:
+                nonlocal embedder
+                if embedder is None:
+                    embedder, _ = resolve_embedder(self.palace_store, purpose="document")
+                    step.callback(embedder.close)
+                embedder.probe()
+                return ConsumerPipeline(
+                    converter=drawbridge_converter(settings),
+                    renderer=envelope_renderer,
+                    input_view=None,
+                    policy=default_policy(),
+                    embedder=embedder,
+                    progress=progress,
+                )
+
             request = BringCurrentRequest(
-                operation_id or _uuid(),
+                _uuid() if operation_id is None else operation_id,
                 None if entry_ids is None else tuple(entry_ids),
                 sweep=sweep,
             )
-            result = bring_current(
+            result = _bring_current(
                 BoundShelf(self.local_binding(), self),
                 request,
-                pipeline=pipeline,
+                prepare,
                 should_yield=should_yield,
             )
             if (

@@ -24,7 +24,7 @@ import uuid
 from collections import deque
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import Future, ThreadPoolExecutor
-from contextlib import closing
+from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal, Protocol
@@ -51,6 +51,7 @@ from biblios.derived import (
     grant_request_id,
     mark_accepted_ever,
     opened,
+    read_derived,
     transaction,
 )
 from biblios.errors import BibliosError
@@ -62,6 +63,7 @@ from biblios.mirrors import (
     Provenance,
     attributed_fields,
     digest,
+    finish_mirror,
     lane_for,
     read_mirror,
     read_mirror_stat,
@@ -1988,6 +1990,9 @@ def _resume_document(prepared: _Prepared) -> str:
             "expected_exchange": prepared.expected_exchange,
             "indexed": [prepared.indexed_cut, prepared.indexed_suffix],
             "preexisting": prepared.preexisting,
+            "provider_calls": prepared.provider_calls,
+            "embedded": prepared.embedded,
+            "reused": prepared.reused,
         },
         sort_keys=True,
     )
@@ -2120,14 +2125,49 @@ def bring_current(
     reads. Embedding and every caller callback run outside the namespace mutex, and no
     derived write transaction is open across one.
     """
+    return _bring_current(
+        bound,
+        request,
+        lambda: pipeline,
+        authority=authority,
+        control=control,
+        should_yield=should_yield,
+    )
+
+
+def _bring_current(
+    bound: BoundShelf,
+    request: BringCurrentRequest,
+    prepare: Callable[[], ConsumerPipeline],
+    *,
+    authority: StageAuthority | None = None,
+    control: CallControl = CallControl(),
+    should_yield: Callable[[], bool] | None = None,
+) -> BringCurrentResult:
+    """Check for a receipt before contacting a provider, under the same writer."""
     _validate(request)
     with bound._writer("biblios bring-current", control=control, recover=request.sweep):
-        with opened(bound.binding.palace_root, read_only=False) as (derived, volatile):
+        root = bound.binding.palace_root
+        wanted = _request_digest(request)
+        prior = None
+        if store := read_derived(root):
+            with closing(store):
+                prior = store.conn.execute(
+                    "SELECT request_sha256, result FROM operations WHERE operation_id=?",
+                    (request.operation_id,),
+                ).fetchone()
+        if prior is not None and prior[0] != wanted:
+            raise ConsumerError("operation-conflict", stage="index")
+        # Keep a new request's provider probe before any writable store bootstrap.
+        pipeline = prepare() if prior is None else None
+        with opened(root, read_only=False) as (derived, volatile):
             assert volatile is not None
-            run = _Run(
-                bound, request, pipeline, authority, control, should_yield, derived, volatile
-            )
-            return run.execute()
+            run = _Run(bound, request, authority, control, should_yield, derived, volatile)
+            if prior is not None:
+                replay = run.replay(prior[1])
+                if replay is not None:
+                    return replay
+            return run.execute(wanted, pipeline if pipeline is not None else prepare())
 
 
 @dataclass(slots=True)
@@ -2148,6 +2188,8 @@ class _Prepared:
     """The digest an exchange must displace (update seam or replaced source)."""
     embedded: int = 0
     reused: int = 0
+    provider_calls: int = 0
+    """Returned invocations of the originating request through this stage."""
     donor: DonorIdentity | None = None
     donor_rows: tuple[tuple[str, tuple[float, ...], bool], ...] | None = None
     """The nominated donor's committed (input digest, vector, is-name-row) rows, in order."""
@@ -2242,14 +2284,13 @@ class _Run:
         self,
         bound: BoundShelf,
         request: BringCurrentRequest,
-        pipeline: ConsumerPipeline,
         authority: StageAuthority | None,
         control: CallControl,
         should_yield: Callable[[], bool] | None,
         derived: DerivedStore,
         volatile: VolatileStore,
     ) -> None:
-        self.bound, self.request, self.pipeline = bound, request, pipeline
+        self.bound, self.request = bound, request
         self.authority, self.control = authority, control
         self.should_yield = should_yield or (lambda: False)
         self.derived, self.volatile = derived, volatile
@@ -2282,18 +2323,16 @@ class _Run:
 
     # -- entry ---------------------------------------------------------------------------
 
-    def execute(self) -> BringCurrentResult:
-        request = self.request
-        recorded = self.derived.conn.execute(
-            "SELECT request_sha256, result FROM operations WHERE operation_id=?",
-            (request.operation_id,),
-        ).fetchone()
-        wanted = _request_digest(request)
-        if recorded is not None:
-            if recorded[0] != wanted:
-                raise ConsumerError("operation-conflict", stage="index")
-            if recorded[1] is not None:
-                return _result_from(recorded[1])
+    def replay(self, document: str | None) -> BringCurrentResult | None:
+        if document is None:
+            return self._interrupted_result()
+        result = _result_from(document)
+        if any(item.code == "stage-cleanup-required" for item in result.entries):
+            self._settle_accepted(result)
+        return result
+
+    def execute(self, wanted: str, pipeline: ConsumerPipeline) -> BringCurrentResult:
+        self.pipeline = pipeline
         from palace.index import call_scope
         from palace.index.egress import EmbeddingUsage, current_usage, usage_scope
 
@@ -2311,6 +2350,86 @@ class _Run:
         ):
             return self._execute(wanted, usage)
 
+    def _interrupted_result(self) -> BringCurrentResult | None:
+        """Close a lost call at its last acceptance. Its entries may since have changed."""
+        request = self.request
+        steps = [
+            _result_from(document)
+            for (document,) in self.derived.conn.execute(
+                "SELECT result FROM operation_entries WHERE operation_id=? ORDER BY position",
+                (request.operation_id,),
+            )
+        ]
+        if not steps:
+            return None  # no acceptance yet, resume the saved stage if one exists
+        entries = tuple(item for step in steps for item in step.entries)
+        requested = self._named_entries()
+        # A discovery pass has no frozen list of unreached entries. Only the
+        # ordinary end of a pass can attest that discovery was exhaustive.
+        yielded = request.entry_ids is None or not requested.issubset(
+            item.entry_id for item in entries
+        )
+        result = replace(
+            steps[-1],
+            entries=entries,
+            accepted=tuple(item for step in steps for item in step.accepted),
+            redacted=any(step.redacted for step in steps),
+            yielded=yielded,
+            swept=request.sweep,
+        )
+        self._settle_accepted(result)
+        with transaction(self.derived.conn):
+            self._save_result(result)
+        return result
+
+    def _settle_accepted(self, result: BringCurrentResult) -> None:
+        """B5 committed but its staging transaction may have been interrupted."""
+        for accepted in result.accepted:
+            key, sha = accepted.entry_id, accepted.stage_sha256
+            row = self.volatile.conn.execute(
+                "SELECT canonical FROM stages WHERE entry_id=? AND stage_sha256=? "
+                "AND state='serving' AND promotion IS NULL",
+                (key, sha),
+            ).fetchone()
+            if row is None:
+                continue  # already cleaned up or a later stage owns this entry
+            stage = _parse_stage(bytes(row[0]), sha)
+            if stage.authenticated or _cancellation_begun(self.derived.conn, sha):
+                continue  # only the caller's acknowledgement or cancellation can settle it
+            self._load_view()
+            document, _, _ = self._verified_stage(key, stage)
+            record = self.derived.record(key)
+            if not (
+                (record is None and stage.entry.action == "remove")
+                or (record is not None and record.accepted_stage_sha256 == sha)
+            ):
+                raise ConsumerError(
+                    "stage-acceptance-disputed", stage="index", effect="recovery-required"
+                )
+            try:
+                self._finish_cleanup(stage.entry, document["grant"])
+            except (OSError, sqlite3.Error) as error:
+                raise ConsumerError(
+                    "stage-cleanup-required", stage="index", effect="derived-committed"
+                ) from error
+
+    def _save_result(self, result: BringCurrentResult) -> None:
+        """Replace the in-progress entries with the complete operation receipt atomically."""
+        self.derived.conn.execute(
+            "UPDATE operations SET result=? WHERE operation_id=?",
+            (_result_document(result), result.operation_id),
+        )
+        self.derived.conn.execute(
+            "DELETE FROM operation_entries WHERE operation_id=?", (result.operation_id,)
+        )
+
+    def _load_view(self) -> None:
+        from biblios.binding import validate_handle
+
+        with self.shelf._mutex:
+            self.view = validate_handle(self.bound.binding, self.shelf._handle)
+        self.epoch = self.view.epoch
+
     def _execute(self, wanted: str, usage: EmbeddingUsage) -> BringCurrentResult:
         request = self.request
         with self.shelf._mutex:
@@ -2320,11 +2439,7 @@ class _Run:
         self.revision = revision
         self.generation = self.castle.generation
         self._refuse_moved_index()
-        from biblios.binding import validate_handle
-
-        with self.shelf._mutex:
-            self.view = validate_handle(self.bound.binding, self.shelf._handle)
-        self.epoch = self.view.epoch
+        self._load_view()
         with transaction(self.derived.conn):
             self.derived.conn.execute(
                 "INSERT OR IGNORE INTO operations VALUES (?, ?, NULL)",
@@ -2366,6 +2481,7 @@ class _Run:
             item.entry_id
             for item in self.outcomes
             if item.outcome in ("uncertain", "recovery-required", "busy")
+            or item.code == "stage-cleanup-required"
             or (
                 item.outcome == "pending"
                 and item.code not in ("intent-mismatch", "legacy-unmatched", "no-stage")
@@ -2403,10 +2519,7 @@ class _Run:
         if request.sweep:
             self._reconcile_marker()
         with transaction(self.derived.conn):
-            self.derived.conn.execute(
-                "UPDATE operations SET result=? WHERE operation_id=?",
-                (_result_document(result), request.operation_id),
-            )
+            self._save_result(result)
             if covered is not None:
                 self.derived.set_counter("observed_revision", covered)
                 self.derived.set_meta("observed_generation", self.generation)
@@ -2715,12 +2828,21 @@ class _Run:
                 "index-identity-mismatch", stage="index", effect="recovery-required"
             ) from error
 
+    def _named_entries(self) -> set[str]:
+        request = self.request
+        found = set(request.entry_ids or ())
+        if request.update is not None:
+            found.add(request.update.entry_id)
+        found.update(item.entry_id for item in request.observations)
+        found.update(request.reembed)
+        return found
+
     def _candidates(self) -> tuple[int, list[str]]:
         request = self.request
         ceiling, marked = self.volatile.marked()
         if request.entry_ids is not None:
-            found = set(request.entry_ids)
-        elif request.sweep:
+            return ceiling, sorted(self._named_entries())
+        if request.sweep:
             self.swept_index = _index_hashes(self.shelf)
             with self.shelf._mutex:
                 live = self.castle.snapshot()
@@ -2741,11 +2863,7 @@ class _Run:
                     }
                 with self.shelf._mutex:
                     found.update(key for key, _ in self.castle.changed_since(since))
-        if request.update is not None:
-            found.add(request.update.entry_id)
-        found |= {item.entry_id for item in request.observations}
-        found |= set(request.reembed)
-        return ceiling, sorted(found)
+        return ceiling, sorted(found | self._named_entries())
 
     def _covered_revision(self, admission: int) -> int | None:
         """Advance discovery only through complete revisions. Full discovery
@@ -3038,18 +3156,22 @@ class _Run:
             return None
         if unresolved is not None:
             try:
-                current = self._resume(entry_id, entry, unresolved)
+                resumed = self._resume(entry_id, entry, unresolved)
             except ConsumerError as error:
                 self._refused(entry_id, error)
                 return None
             except Exception as error:
                 self._report(entry_id, "recovery-required", "publication-failed", cause=error)
                 return None
-            if current is None:
+            if resumed is None:
                 return None  # still pending: reported, marks kept, requeued
             record = self.derived.record(entry_id)
-            if current and not self._work_after_resume(entry_id, entry, record):
+            if not self._work_after_resume(entry_id, entry, record, resumed):
                 self._clear(entry_id, ceiling)
+                return None
+            if resumed.operation_id == self.request.operation_id:
+                # This exact request already took effect. A later edit is new work.
+                self.volatile.mark_dirty([entry_id], source="changed-while-staged")
                 return None
             if self.request.resume_only:
                 # The stage is settled; the entry's later work waits for an ordinary call.
@@ -3106,19 +3228,27 @@ class _Run:
                 self._discard(*prepared.answered)
         self._clear(entry_id, ceiling)
 
+    def _explicit_work(self, entry_id: str) -> bool:
+        update = self.request.update
+        return entry_id in self.request.reembed or (
+            update is not None and update.entry_id == entry_id
+        )
+
     def _work_after_resume(
-        self, entry_id: str, entry: Entry | None, record: DerivedRecord | None
+        self, entry_id: str, entry: Entry | None, record: DerivedRecord | None, resumed: Stage
     ) -> bool:
         """Whether this call has work for an entry whose earlier stage it just finished.
 
         Marks are never cleared on the resumed stage alone: the mirror's bytes are
         compared with the record, so an edit made since that stage is indexed now.
         """
-        if entry is None or record is None:
-            return False
-        if self.request.update is not None and self.request.update.entry_id == entry_id:
+        if entry is None:
+            return resumed.entry.action != "remove"
+        if entry.cas_id != resumed.entry.source_cas_id:
             return True
-        if entry_id in self.request.reembed:
+        if record is None:
+            return False
+        if resumed.operation_id != self.request.operation_id and self._explicit_work(entry_id):
             return True
         if record.state == "served-rows-damaged":
             # Isolated by a verified read observation: the ordinary path reports it
@@ -3138,6 +3268,9 @@ class _Run:
         self.volatile.clear_marks(entry_id, through=ceiling)
 
     def _refused(self, entry_id: str, error: ConsumerError) -> None:
+        if error.code == "acceptance-uncertain":
+            # Do not replace possibly committed entries with a guessed final result.
+            raise error
         if error.effect == "uncertain":
             self._report(entry_id, "uncertain", error.code, cause=error)
         elif error.effect == "recovery-required":
@@ -3215,7 +3348,8 @@ class _Run:
                 "AND role='removed'",
                 (entry_id, record.source_cas_id),
             ).fetchone()
-            prepared = _Prepared(_gone(entry_id), record, "remove", "converted")
+            source = replace(_gone(entry_id), cas_id=record.source_cas_id)
+            prepared = _Prepared(source, record, "remove", "converted")
             prepared.grant = removal
             return prepared
         if entry.metadata is None:
@@ -3546,6 +3680,9 @@ class _Run:
             # is written here by the no-replace primitive, its intended digest recorded
             # first so a crash adopts exactly these bytes and nothing else.
             self._materialize(prepared, path)
+        elif own_staged:
+            # The no-replace rename may have succeeded without its directory flush.
+            sync_directory(path.parent)
         return self._planned(prepared)
 
     def _unaccepted_removal(self, entry_id: str, path: Path) -> _Prepared | None:
@@ -4480,6 +4617,7 @@ class _Run:
 
     def _publish(self, prepared: _Prepared) -> None:
         entry_id = prepared.entry.entry_id
+        prepared.provider_calls = self.provider_calls
         stage = self._stage(prepared)
         # Before B1 a foreign change discards only in-memory work.
         self._fence(prepared)
@@ -4544,25 +4682,10 @@ class _Run:
 
     # -- restart: a persisted stage is finished, never rebuilt ---------------------------
 
-    def _resume(self, entry_id: str, entry: Entry | None, row) -> bool | None:
-        """Drive a stage persisted by an earlier call (B2 or later) to acceptance.
-
-        Everything is re-verified on reread (G4): the canonical bytes against the stage
-        digest, the rows against its content and manifest, the mirror bytes against its
-        mirror digest, and a re-plan of those bytes against the persisted chunk ids and
-        input digests. A stage from another epoch is refused ``stage-fenced`` and kept until
-        the caller discards it. Returns None when the stage stays pending (reported, not
-        cleared), else whether the entry is now current.
-        """
-        sha, canonical, state, authorization, promotion = row
-        stage = _parse_stage(bytes(canonical), sha)
-        if state == "cancelling" or _cancellation_begun(self.derived.conn, stage.stage_sha256):
-            # A caller-signed cancellation began (its link is written before the flag) and
-            # has not finished: only cancel_stage continues it. Nothing here touches it.
-            self._report(
-                entry_id, "recovery-required", "stage-cancelling", stage_sha256=stage.stage_sha256
-            )
-            return None
+    def _verified_stage(self, entry_id: str, stage: Stage):
+        """Recheck persisted inputs before either publication or cleanup."""
+        if stage.entry.entry_id != entry_id:
+            raise ConsumerError("stage-tampered", stage="index", effect="recovery-required")
         resume = self.volatile.conn.execute(
             "SELECT document, data FROM stage_resume WHERE entry_id=?", (entry_id,)
         ).fetchone()
@@ -4583,11 +4706,7 @@ class _Run:
             )
         ):
             raise ConsumerError("stage-tampered", stage="index", effect="recovery-required")
-        view = self.view
-        current = GenerationIdentity(
-            view.namespace_id, view.store_id, view.lineage_id, view.database_generation, view.epoch
-        )
-        if stage.generation() != current:
+        if stage.generation() != self._generation():
             # Fenced by any change of generation (namespace, store, lineage, database
             # generation or epoch), not the epoch alone: never served or re-presented,
             # and never destroyed implicitly. The stage and its evidence stay until the
@@ -4597,6 +4716,29 @@ class _Run:
                 stage="index",
                 effect="recovery-required" if self._serving_now(entry_id) else "none",
             )
+        return document, data, rows
+
+    def _resume(self, entry_id: str, entry: Entry | None, row) -> Stage | None:
+        """Drive a stage persisted by an earlier call (B2 or later) to acceptance.
+
+        Everything is re-verified on reread (G4): the canonical bytes against the stage
+        digest, the rows against its content and manifest, the mirror bytes against its
+        mirror digest, and a re-plan of those bytes against the persisted chunk ids and
+        input digests. A stage from another epoch is refused ``stage-fenced`` and kept until
+        the caller discards it. Returns None when the stage stays pending (reported, not
+        cleared), else the stage that finished, including its original operation.
+        """
+        sha, canonical, state, authorization, promotion = row
+        stage = _parse_stage(bytes(canonical), sha)
+        if state == "cancelling" or _cancellation_begun(self.derived.conn, stage.stage_sha256):
+            # A caller-signed cancellation began (its link is written before the flag) and
+            # has not finished: only cancel_stage continues it. Nothing here touches it.
+            self._report(
+                entry_id, "recovery-required", "stage-cancelling", stage_sha256=stage.stage_sha256
+            )
+            return None
+        document, data, rows = self._verified_stage(entry_id, stage)
+        planned = stage.entry
         if stage.authenticated and self.authority is None:
             # A stage the caller's authority authorized is rechecked by that authority on
             # every reread (G4); a call without one never finishes, cleans up or
@@ -4682,12 +4824,9 @@ class _Run:
         if claims_accepted:
             # The caller's signed head records this exact stage (or no caller holds one):
             # finish the cleanup only, with no effect and no new signature.
-            self._finish_cleanup(entry_id, planned, document)
+            self._finish_cleanup(planned, document["grant"])
             self._report(entry_id, outcome, stage_sha256=stage.stage_sha256)
-            if entry is None:
-                # An entry removed after this stage: its removal continues in this call.
-                return planned.action == "remove"
-            return entry.cas_id == planned.source_cas_id
+            return stage
         stale = (
             None
             if planned.action == "remove"
@@ -4732,6 +4871,9 @@ class _Run:
             grant=None if document["grant"] is None else tuple(document["grant"]),
             expected_exchange=document["expected_exchange"],
             preexisting=document["preexisting"],
+            provider_calls=document.get("provider_calls", 0),
+            embedded=document.get("embedded", 0),
+            reused=document.get("reused", 0),
         )
         if planned.action == "remove" and record is None:
             prepared.prior_mirror = planned.prior_mirror_sha256
@@ -4768,9 +4910,8 @@ class _Run:
                     "UPDATE stages SET state='promoted', promotion=? WHERE entry_id=?",
                     (promotion, entry_id),
                 )
-        self._serve(prepared, stage, rows)
-        self._accept(prepared, stage, rows)
-        return True  # the fence above admits only a removal or the current source
+        self._serve(prepared, stage, rows, resuming=state == "serving")
+        return stage if self._accept(prepared, stage, rows) else None
 
     def _serving_now(self, entry_id: str) -> bool:
         return _serving(self.derived.conn, self.volatile.conn, entry_id)
@@ -4781,25 +4922,29 @@ class _Run:
         removal or unconverted stage: no committed file). Read-only. An absent file is an
         answer; a Palace refusal to read the committed file (identity, malformed or over
         budget) propagates to the caller, which keeps it as the cause."""
-        from palace.index import read_file_vectors
-
         row = self.derived.conn.execute(
             "SELECT served_seq FROM entries WHERE entry_id=?", (entry_id,)
         ).fetchone()
         if row is not None and int(row[0]) % 2 == 1:
             return False
+        with self._index() as conn:
+            return self._indexed_as(conn, entry_id, stage)
+
+    def _indexed_as(self, conn: sqlite3.Connection, entry_id: str, stage: Stage) -> bool:
+        """Check the exact Palace transaction independently of Biblios acceptance."""
+        from palace.index import read_file_vectors
+
         planned = stage.entry
         mirror_root = self.shelf.mirror_root.resolve()
         stored = self.shelf.mirror_path(entry_id).resolve().relative_to(mirror_root).as_posix()
-        with self._index() as conn:
-            snapshot = read_file_vectors(
-                conn=conn,
-                watch_root=mirror_root,
-                path=stored,
-                expected_identity=self.identity,
-                max_chunks=self.pipeline.policy.max_chunks,
-                max_bytes=self.pipeline.max_snapshot_bytes,
-            )
+        snapshot = read_file_vectors(
+            conn=conn,
+            watch_root=mirror_root,
+            path=stored,
+            expected_identity=self.identity,
+            max_chunks=self.pipeline.policy.max_chunks,
+            max_bytes=self.pipeline.max_snapshot_bytes,
+        )
         if planned.action == "remove" and stage.predecessor_sha256 is not None:
             return snapshot is None
         if planned.action == "remove":
@@ -4822,10 +4967,17 @@ class _Run:
             planned.chunk_manifest_sha256,
         )
 
-    def _finish_cleanup(self, entry_id: str, planned: StageEntry, document: dict) -> None:
+    def _finish_cleanup(self, planned: StageEntry, grant, *, keep: bool = False) -> None:
+        entry_id = planned.entry_id
         with transaction(self.volatile.conn):
-            _drop_stage(self.volatile.conn, entry_id)
-            if document["grant"] is not None:
+            if keep:
+                # Keep the evidence until the caller's signed head records the acceptance.
+                self.volatile.conn.execute(
+                    "UPDATE stages SET state='accepted' WHERE entry_id=?", (entry_id,)
+                )
+            else:
+                _drop_stage(self.volatile.conn, entry_id)
+            if grant is not None:
                 # A publication consumes its creation grant only; a removal recorded since
                 # (the same source's row, role ``removed``) stays for that removal.
                 self.volatile.conn.execute(
@@ -4932,7 +5084,7 @@ class _Run:
         # publish it.
         raise ConsumerError("stale-view", stage="index")
 
-    def _serve(self, prepared: _Prepared, stage: Stage, rows) -> None:
+    def _serve(self, prepared: _Prepared, stage: Stage, rows, *, resuming: bool = False) -> None:
         from palace.index import FileVectorLimits, commit_plan
         from palace.index.core import delete_path
 
@@ -4950,13 +5102,22 @@ class _Run:
             "removed" if prepared.action == "remove" else "update",
             None if record is None else record.source_cas_id,
             None if record is None else record.mirror_sha256,
-            self.request.operation_id,
-            self.revision,
+            stage.operation_id,
+            stage.observed_revision,
         )
         with self._index() as conn:
             if prepared.action == "publish":
+                indexed = resuming and self._indexed_as(conn, entry.entry_id, stage)
                 if prepared.mirror_written:
-                    pass
+                    finish_mirror(path, provenance, expected=prepared.expected_exchange)
+                elif (
+                    indexed
+                    and record is not None
+                    and record.index_digest != stage.entry.indexed_sha256
+                ):
+                    # The new index proves the exchange already happened. A later
+                    # edit belongs to the user and is queued by _accepted_stat.
+                    finish_mirror(path, provenance)
                 elif prepared.expected_exchange is not None:
                     reason = "update" if prepared.provenance == "update-seam" else "source-replaced"
                     write_mirror(
@@ -4968,8 +5129,8 @@ class _Run:
                             reason,
                             provenance.source_cas_id,
                             provenance.recorded_mirror_sha256,
-                            self.request.operation_id,
-                            self.revision,
+                            stage.operation_id,
+                            stage.observed_revision,
                         ),
                     )
                 elif prepared.provenance == "update-seam":
@@ -4981,7 +5142,7 @@ class _Run:
                         raise ConsumerError(
                             "import-rows-changed", stage="index", effect="recovery-required"
                         )
-                else:
+                elif not indexed:
                     commit_plan(
                         conn=conn,
                         plan=prepared.plan,
@@ -4993,6 +5154,12 @@ class _Run:
                         ),
                         log=lambda line: None,
                     )
+                    if not self._indexed_as(conn, entry.entry_id, stage):
+                        raise ConsumerError(
+                            "index-publication-incomplete",
+                            stage="index",
+                            effect="recovery-required",
+                        )
             else:
                 delete_path(
                     conn=conn,
@@ -5010,8 +5177,8 @@ class _Run:
                             "removed",
                             entry.cas_id if first else provenance.source_cas_id,
                             prepared.prior_mirror if first else provenance.recorded_mirror_sha256,
-                            self.request.operation_id,
-                            self.revision,
+                            stage.operation_id,
+                            stage.observed_revision,
                         ),
                         # Before any acceptance only the core's own exact bytes move.
                         expected=prepared.prior_mirror if first else None,
@@ -5051,12 +5218,63 @@ class _Run:
         self.volatile.mark_dirty([prepared.entry.entry_id], source="changed-while-staged")
         return None
 
-    def _accept(self, prepared: _Prepared, stage: Stage, rows) -> None:
+    def _record_acceptance(self, step: BringCurrentResult) -> None:
+        # A completed call (including one that reported failure) stays immutable.
+        self.derived.conn.execute(
+            "INSERT INTO operation_entries(operation_id, result) "
+            "SELECT operation_id, ? FROM operations WHERE operation_id=? AND result IS NULL",
+            (_result_document(step), step.operation_id),
+        )
+
+    @contextmanager
+    def _accepting(self, accepted: AcceptedStage) -> Iterator[None]:
+        """Resolve a lost commit reply only from this transaction's exact receipt."""
+        conn = self.derived.conn
+        try:
+            with transaction(conn):
+                yield
+        except (sqlite3.Error, OSError):
+            try:
+                if conn.in_transaction:
+                    raise ConsumerError("acceptance-uncertain", stage="index", effect="uncertain")
+                row = conn.execute(
+                    "SELECT result FROM operation_entries WHERE operation_id=? "
+                    "ORDER BY position DESC LIMIT 1",
+                    (self.request.operation_id,),
+                ).fetchone()
+                committed = row is not None and _result_from(row[0]).accepted == (accepted,)
+            except (sqlite3.Error, OSError, ValueError, KeyError, TypeError) as error:
+                raise ConsumerError(
+                    "acceptance-uncertain", stage="index", effect="uncertain"
+                ) from error
+            if not committed:
+                raise
+
+    def _accept(self, prepared: _Prepared, stage: Stage, rows) -> bool:
         entry = prepared.entry
         entry_id = entry.entry_id
         path = self.shelf.mirror_path(entry_id)
         old = prepared.record
-        with transaction(self.derived.conn):
+        accepted = AcceptedStage(entry_id, stage.stage_sha256)
+        if prepared.action == "remove":
+            item = EntryOutcome(entry_id, "removed", stage_sha256=stage.stage_sha256)
+        elif prepared.action == "unconverted":
+            item = EntryOutcome(
+                entry_id,
+                "unconverted",
+                prepared.conversion.removeprefix("unconverted:"),
+                stage_sha256=stage.stage_sha256,
+                cause=self.refusal_causes.get(entry_id),
+            )
+        else:
+            item = EntryOutcome(
+                entry_id,
+                SEARCHABLE,
+                stage_sha256=stage.stage_sha256,
+                embedded=prepared.embedded,
+                reused=prepared.reused,
+            )
+        with self._accepting(accepted):
             if prepared.action == "remove":
                 self._account(old, None)
                 for table in (
@@ -5113,46 +5331,41 @@ class _Run:
                     ],
                 )
                 self._accept_nodes(stage, rows)
-        with transaction(self.volatile.conn):
-            if self.authority is None:
-                _drop_stage(self.volatile.conn, entry_id)
+            # Bind the acceptance to its originating request before another edit
+            # replaces the live stage. A separate resumer did not embed these rows.
+            step = BringCurrentResult(
+                stage.operation_id,
+                stage.observed_revision,
+                (item,),
+                (accepted,),
+                provider_calls=prepared.provider_calls,
+            )
+            self._record_acceptance(step)
+            if self.request.operation_id != stage.operation_id:
+                item = replace(item, embedded=0, reused=0)
+                # The caller may still have a separate edit or re-embedding to
+                # publish after helping this stage. Do not report that work done.
+                self._record_acceptance(
+                    replace(
+                        step,
+                        operation_id=self.request.operation_id,
+                        revision=self.revision,
+                        entries=() if self._explicit_work(entry_id) else (item,),
+                        provider_calls=self.provider_calls,
+                    )
+                )
             else:
-                # The stage and its evidence stay until the caller's signed head records it
-                # (recheck answers ``accepted``), so a result lost after this point is
-                # re-presented exactly rather than disputed or re-derived.
-                self.volatile.conn.execute(
-                    "UPDATE stages SET state='accepted' WHERE entry_id=?", (entry_id,)
-                )
-            if prepared.grant is not None:
-                self.volatile.conn.execute(
-                    "DELETE FROM grants WHERE entry_id=? AND cas_id=?"
-                    + ("" if prepared.action == "remove" else " AND role!='removed'"),
-                    (
-                        entry_id,
-                        old.source_cas_id
-                        if prepared.action == "remove" and old is not None
-                        else entry.cas_id,
-                    ),
-                )
-        self.accepted.append(AcceptedStage(entry_id, stage.stage_sha256))
-        if prepared.action == "remove":
-            self._report(entry_id, "removed", stage_sha256=stage.stage_sha256)
-        elif prepared.action == "unconverted":
-            self._report(
-                entry_id,
-                "unconverted",
-                prepared.conversion.removeprefix("unconverted:"),
-                stage_sha256=stage.stage_sha256,
-                cause=self.refusal_causes.get(entry_id),
-            )
-        else:
-            self._report(
-                entry_id,
-                SEARCHABLE,
-                stage_sha256=stage.stage_sha256,
-                embedded=prepared.embedded,
-                reused=prepared.reused,
-            )
+                self.provider_calls = max(self.provider_calls, prepared.provider_calls)
+        self.accepted.append(accepted)
+        try:
+            self._finish_cleanup(stage.entry, prepared.grant, keep=self.authority is not None)
+        except (OSError, sqlite3.Error) as error:
+            # The acceptance and its receipt are already durable.
+            self.outcomes.append(replace(item, code="stage-cleanup-required", cause=error))
+            return False
+        self.outcomes.append(item)
+        self._progress(entry_id, item.outcome)
+        return True
 
     def _account(self, old: DerivedRecord | None, new: DerivedRecord | None) -> None:
         """Maintain the per-state counters and the served-view accumulator in the same

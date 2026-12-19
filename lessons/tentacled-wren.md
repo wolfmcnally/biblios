@@ -27,6 +27,9 @@ occurrences:
 - date: '2026-12-18'
   ref: "owned-data-excision \u2014 a rejected write named content from retained history\
     \ only"
+- date: '2026-12-19'
+  ref: "Removal between two owner lifetimes required redacting one member of the interrupted\
+    \ pass while preserving a sibling\u2019s accepted result"
 ---
 
 A folder import listed several files and several objects on one receipt. After replacement a whole-receipt test could expose the first file’s obsolete content through a sibling. Blanket removal could lose an unrelated earlier version. Even a rejected write could mention a real hash. Test each association against independent ownership, during the pending interval and again after a bounded cleanup. Include one receipt spanning two batches and verify the survivor by reading its actual bytes.
