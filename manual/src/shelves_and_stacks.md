@@ -30,7 +30,7 @@ Replacing a source prevents new reads, searches and model attempts from using it
 
 After an interruption, keep the entire shelf together and reopen under the same local ownership. Repeat the identical request and operation ID. A committed removal returns its original revision without the erased identities. A request saved before dispatch can resume on the unchanged shelf. If another writer advanced the revision or replaced the file or destination folder, the retry can fail with `operation-conflict`. Inspect the current entries before deciding whether to start a new operation.
 
-Upgrade every client before the first change. Older clients refuse the managed shelf format. Backups and prior provider disclosures remain outside the shelf.
+Upgrade every client before the first change. Clients from 0.7.3 and earlier refuse the managed shelf format. Version 1.0.2 can still write to it. Do not downgrade in place. Backups and prior provider disclosures remain outside the shelf.
 
 To retry a tag edit safely, pass an operation key on the first call and repeat the same arguments, including dates. For example, `shelf.set_tags("note.txt", ["reviewed"], operation_id=key)` returns the original file's current entry on replay. If the operation was retired, the call refuses. A new key or different arguments start a new edit.
 

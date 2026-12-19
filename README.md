@@ -4,7 +4,9 @@ When a message changes, search should stop quoting the old wording. The other me
 
 Biblios keeps files, live tables and a search index together in a directory called a **shelf**. Edit a row and read the correction immediately. Search hides the old text while it indexes the new version. Search several shelves together as a **stack**, or seal one for read-only use on another machine.
 
-**Biblios 1.0.0 removes data permanently, including on older shelves.** It erases the selected history, edited mirrors, index records and last-owned source bytes. Replacement hides the previous content immediately and schedules cleanup. Upgrade readers together and preserve independent copies before adopting this [retention change](project/RELEASE.md#update-and-uninstall).
+**Before upgrading to Biblios 2.0.0, back up the entire closed shelf and upgrade all clients together.** Rollback requires restoring that backup and can bring back deleted content. See the [upgrade guide](project/RELEASE.md#update-and-uninstall).
+
+**Removal is permanent, including on older shelves.** It erases the selected history, edited mirrors, index records and last-owned source bytes. Replacement hides the previous content immediately and schedules cleanup.
 
 **Since 1.0.1, terminal search has included both documents and indexed live table rows.** Run `biblios search --shelf my-shelf ferry` to search both. Use `--files-only` to exclude rows. With `--json` or redirected output, add `--include-rows` to include them. [Python defaults](project/ADOPTION.md#live-tables) stay file-only.
 

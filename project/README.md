@@ -4,7 +4,9 @@ When a message changes, search should stop quoting the old wording. The other me
 
 Biblios keeps files, live tables and a search index together in a directory called a **shelf**. Edit a row and read the correction immediately. Search hides the old text while it indexes the new version. Search several shelves together as a **stack**, or seal one for read-only use on another machine. Terminal search includes files and indexed rows. Use the Python library to edit rows. See the [adoption guide](ADOPTION.md) for the API and recovery procedures. Applications protect their own files and control access. MCP is not included.
 
-**Biblios 1.0.0 removes data permanently on every supported shelf.** It erases the selected entry and its history, including edited mirrors and index records. It deletes stored bytes once no independent owner needs them. Replacing a file hides the old version immediately and queues erasure in batches. Upgrade all readers and save anything you need independently before using these operations. See [updating](RELEASE.md#update-and-uninstall) before adopting this change from 0.7.3.
+**Before upgrading to Biblios 2.0.0, back up the entire closed shelf and upgrade all clients together.** Rollback requires restoring that backup and can bring back deleted content. See the [upgrade guide](RELEASE.md#update-and-uninstall).
+
+**Removal is permanent on every supported shelf.** It erases the selected entry and its history, including edited mirrors and index records. It deletes stored bytes once no independent owner needs them. Replacing a file hides the old version immediately and queues erasure in batches.
 
 ## Install
 
@@ -22,10 +24,10 @@ uv run --locked --managed-python python -c "import biblios; print(biblios.__vers
 
 The source package and wheel require the published v1.0.1 tags of Castle, Conric, Drawbridge and Palace. The source lockfile records the exact commits and the third-party versions. Use the locked source installation above to reproduce that set. A wheel installation resolves compatible third-party versions at install time. Installation needs access to GitHub and the Python package index. No private account configuration or AI coding harness is required.
 
-For the [1.0.2 wheel](https://github.com/wolfmcnally/biblios/releases/tag/v1.0.2), download `biblios-1.0.2-py3-none-any.whl` and `SHA256SUMS` into a new directory. Compare the following result with the wheel’s line in `SHA256SUMS`. Install only if they match.
+For the [2.0.0 wheel](https://github.com/wolfmcnally/biblios/releases/tag/v2.0.0), download `biblios-2.0.0-py3-none-any.whl` and `SHA256SUMS` into a new directory. Compare the following result with the wheel’s line in `SHA256SUMS`. Install only if they match.
 
 ```sh
-shasum -a 256 biblios-1.0.2-py3-none-any.whl
+shasum -a 256 biblios-2.0.0-py3-none-any.whl
 ```
 
 ```sh
@@ -33,7 +35,7 @@ uv venv --python 3.12 .venv
 ```
 
 ```sh
-uv pip install --python .venv/bin/python biblios-1.0.2-py3-none-any.whl
+uv pip install --python .venv/bin/python biblios-2.0.0-py3-none-any.whl
 ```
 
 After installing the wheel, use the executable in that environment.

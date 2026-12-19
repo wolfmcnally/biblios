@@ -116,7 +116,7 @@ For `grant`, use one nonempty ID per approval. A reply of `true` means the comma
 
 Before retrying an approval made by an older writer, confirm the original file and content independently. The older writer may have discarded the evidence needed to detect a reused path. Keep the entire shelf and upgrade all writers together.
 
-If an interrupted tag write reports `namespace-storage-recovery-required`, preserve the directory. The storage owner must finish Castle's ordinary namespace recovery under exclusive ownership before you retry the command.
+If a local writer stops, keep the entire directory. Confirm that the original owner has stopped and released its locks. Opening the original writable shelf can complete pending work, even for a listing. Check the original outcome and repeat the exact command with its saved key. If `namespace-storage-recovery-required` persists, preserve all files and contact the storage owner.
 
 After an interrupted `seal`, stop the original writer and run `verify-seal` on the original directory with local write access. See [Recover an interrupted seal](shelves_and_stacks.md#recover-an-interrupted-seal) before publishing or resuming edits.
 
@@ -140,7 +140,7 @@ Success returns exit status 0. A library or filesystem refusal, or a failed veri
 ./bin/python -m biblios cleanup-status --shelf my-shelf --json
 ```
 
-Inspect `pending` and `last_failure`. To finish queued disposal before closing a short-lived writer, allow enough space to copy the retained store and compact the index, then run this command with exclusive local access.
+Inspect `pending` and `last_failure`. A positive count can include row changes the worker still needs to check, even if no bytes need disposal. To finish queued disposal before closing a short-lived writer, allow enough space to copy the retained store and compact the index, then run this command with exclusive local access.
 
 ```sh
 ./bin/python -m biblios drain-cleanup --shelf my-shelf --json

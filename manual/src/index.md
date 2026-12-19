@@ -4,7 +4,9 @@ When a message changes, search should stop quoting the old wording. The other me
 
 Biblios keeps files, live tables and a search index together in a directory called a **shelf**. Edit a row and read the correction immediately. Search hides the old text while it indexes the new version. Search several shelves together as a **stack**, or seal one for read-only use on another machine.
 
-**Before upgrading, close the shelf and make an independent backup.** Biblios 1.0.0 makes future removals permanent on every supported shelf. Deleting a row can erase an attached file in another folder when its last link disappears. Keep separate file entries for documents that must survive. Upgrade all readers together. Use the same Python minor version wherever you open the shelf.
+**Before upgrading, close the shelf and make an independent backup.** For Biblios 2.0.0, upgrade all clients together. Do not downgrade in place or edit a manifest. The only supported rollback restores the whole closed pre-upgrade backup with the original software and Python minor version. This loses subsequent changes and can bring back deleted data.
+
+Removal is permanent on every supported shelf. Deleting a row can erase an attached file in another folder when its last link disappears. Keep separate file entries for documents that must survive. Use the same Python minor version wherever you open the shelf.
 
 ## Try the workflow
 

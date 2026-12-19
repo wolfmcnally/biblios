@@ -1,14 +1,25 @@
-# Biblios 1.0.2 release and upgrade guide
+# Biblios 2.0.0 release and upgrade guide
 
-Biblios 1.0.2 updates the four required Git dependencies to 1.0.1. Terminal searches have included indexed live table rows since 1.0.1. Version 1.0.0 introduced live tables and changed removal and replacement on all supported shelves. Python 3.12 and 3.13 are supported on macOS and Linux. Windows and other Python versions are unqualified. Keep original documents and inspect the changes on a disposable copy before updating.
+Biblios 2.0.0 recovers interrupted changes on a local shelf and preserves user edits when it displaces an older mirror. Source changes are visible directly before search catches up. Removal still permanently erases selected history and managed copies. Upgrade all clients together. Python 3.12 and 3.13 are supported on macOS and Linux. Windows and other Python versions are unqualified. Keep original documents and try the update on a disposable copy first.
 
 ## Install and use
 
 See README.md for a source-checkout installation, command help and a hermetic example. Git and uv are prerequisites because the four substrate libraries are pinned to their published v1.0.1 tags. The lockfile records the exact resolved commits. A generic package with the same name on an index is not a substitute. The wheel records the same Git requirements, so installers need Git and access to GitHub as well as the Python package index.
 
-The CLI has 25 operations. It adds `cleanup-status` and `drain-cleanup` to curation, grants, reconciliation, search, reads, verification and sealing. The library also supports live tables, mixed search and explicit historical excision. MCP is not included. See [ADOPTION.md](ADOPTION.md).
+The CLI keeps its 25 commands, including `cleanup-status` and `drain-cleanup`. To retry a tag change or a reconciliation after a lost reply, save the original request and supply `--operation-id` on the first call and every retry. The library also supports live tables, mixed search and explicit historical excision. MCP is not included. See [ADOPTION.md](ADOPTION.md).
 
 ## Update and uninstall
+
+**Moving from 1.0.2 to 2.0.0 requires a coordinated upgrade.** Existing shelf data, Python entry points and CLI defaults carry forward. Older clients can write to upgraded shelves without observing the new recovery records or preserving edited mirrors correctly.
+
+1. Stop every writer and reader, including background workers. Keep a complete, independent backup of the closed shelf with all mirrors, receipts, pending work and history. For separate roots preserve the entire binding together and retain the original requests. Keep your package versions, original paths and Python minor version.
+2. Install the new package separately. Try it on a disposable copy first. Keep the same storage layout for writes. Check the [storage requirements](ADOPTION.md#storage-and-release-limits). No separate migration command is needed. A writable open can finish interrupted operations.
+3. Run `biblios verify --shelf PATH --json`. Check original downloads and user edits independently. If a cached conversion cannot be associated with the current source, Biblios withholds it. Follow the [check and repair procedure](ADOPTION.md#check-earlier-conversions-before-resuming-writes). Reconciliation can contact providers and incur charges.
+4. Install the same version for all clients before resuming edits. Opening a settled shelf does not rewrite the old retention records. When a replacement displaces a mirror during reconciliation, the new writer records whether it can prove that conversion produced the retained bytes. It preserves ambiguous copies. A subsequent permanent removal still erases the selected entry’s managed mirrors, including edits.
+
+**Do not downgrade in place or edit a manifest.** The only supported rollback is to restore the entire closed pre-upgrade backup with the original software and Python minor version. Restoration loses all subsequent changes, including deletions. It can bring back excised content. Review the restored copy before making it available.
+
+### Earlier changes
 
 **Moving from 1.0.1 to 1.0.2 requires no shelf migration or reindex.** Update the package and its dependencies together. Search defaults, configuration, the Python API and storage formats stay the same.
 
@@ -18,7 +29,7 @@ Keep the same Python minor version for a shelf on every machine. Castle records 
 
 Distribute a sealed copy for reading. After a move, keep it sealed to search its existing index. Unsealing at a different path can leave rows unavailable to search and cause writes to refuse with `index-root-moved`. Direct row reads remain available. Edit at the original location or prepare a new index in the new layout.
 
-**Moving from 0.7.3 or an earlier supported shelf changes deletion and replacement irreversibly.** Back up the entire closed shelf, including edits and history you may want. Upgrade all clients together. Opening an older shelf alone never initiates a sweep of previous logical deletions. The first managed replacement, removal or table creation can advance the manifest to `biblios.shelf/2`. Earlier clients refuse it. Roll back using the separate original backup, with later changes handled separately. Never downgrade a manifest by hand.
+**Moving from 0.7.3 or an earlier supported shelf changes deletion and replacement irreversibly.** Back up the entire closed shelf, including edits and history you may want. Upgrade all clients together. Opening an older shelf alone never initiates a sweep of previous logical deletions. The first managed replacement, removal or table creation can advance the manifest to `biblios.shelf/2`. Clients from 0.7.3 and earlier refuse that format.
 
 A successful removal erases the selected file or live subtree, its history, including edited and retained mirrors, and its search data. Only independent owners keep shared bytes. An edit stops serving its previous version immediately and queues cleanup. The old data can remain on disk until cleanup finishes. When you run `update` interactively, the terminal reports pending edits. A short command can exit before a batch starts. Use `drain-cleanup` for immediate disposal. Cleanup can rewrite the retained store and index. Reserve free space and exclusive local access. The guarantee excludes prior provider requests, external copies and physical media.
 

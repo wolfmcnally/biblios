@@ -1,10 +1,18 @@
-# Biblios 1.0.2 release preparation
+# Biblios 2.0.0 release preparation
 
-Biblios 1.0.2 updates the dependencies used for files, live tables and search. **Future removals permanently erase the selected history on every supported shelf.** Close the shelf, save an independent backup and upgrade all clients before moving from an earlier shelf format. Read the [upgrade and recovery instructions](project/RELEASE.md#update-and-uninstall) before adopting it.
+Biblios 2.0.0 recovers interrupted shelf writes and lets callers read committed rows even while indexing is offline. A successful removal still permanently erases the selected history and managed copies, including user edits. **Close the shelf and save a separate complete backup before upgrading all clients together.** Read the [upgrade and recovery instructions](project/RELEASE.md#update-and-uninstall) first.
 
 ## Intended artifacts
 
-The v1.0.2 release includes `biblios-1.0.2-py3-none-any.whl`, `biblios-1.0.2.tar.gz` and `SHA256SUMS`. Both packages declare the same Git dependencies. Git and uv fetch public prerequisites. Use Python 3.12 or 3.13 on macOS or Linux. The managed checkout uses Python 3.12. Windows is unqualified. See [installation](project/README.md). The release includes no PyPI upload, hosted documentation, model weights, OCR executable, private configuration or user corpus.
+The v2.0.0 release includes `biblios-2.0.0-py3-none-any.whl`, `biblios-2.0.0.tar.gz` and `SHA256SUMS`. Both packages declare the same Git dependencies. Git and uv fetch public prerequisites. Use Python 3.12 or 3.13 on macOS or Linux. The managed checkout uses Python 3.12. Windows is unqualified. See [installation](project/README.md). The release includes no PyPI upload, hosted documentation, model weights, OCR executable, private configuration or user corpus.
+
+## Changes in 2.0.0
+
+- Keep each request and its operation ID together. A lost reply can follow a successful commit. After a local owner stops, reopen the original writable directory and resolve the saved operation. Repeat the same arguments and key to resolve a committed change even when another entry now uses that path. Different arguments create a different directory request. The CLI now accepts `--operation-id` on `set-tags` and `reconcile`. The library adds an optional `operation_id` to `Shelf.set_tags` and `if_epoch` to the vector feed controls.
+- Concurrent callers share one writable owner per shelf. Castle commits each namespace or row change with its receipt. Direct reads can see the new value before search catches up. A fresh row worker discovers changes from the committed table sequence even after a lost notification. Check each table’s progress separately. A reconciliation pass commits each entry independently.
+- A successful permanent removal waits for managed disposal and verification. If the process stops after the removal commits, reopening can finish the work or refuse access to the affected shelf. A replacement withdraws the previous version immediately and queues disposal. Store replacement and index compaction can block other writes to the same shelf and require space for surviving data.
+- The writer distinguishes generated text from edits when it retains displaced mirrors. Biblios preserves retained copies when earlier records leave their origin unclear. It also withholds saved conversions whose input it cannot verify. Review [prior conversions](project/ADOPTION.md#check-earlier-conversions-before-resuming-writes) before resuming writes.
+- The major version marks a storage and recovery contract change. Older clients can still write to upgraded shelves. Do not downgrade in place or edit the manifest. The only supported rollback restores the entire closed pre-upgrade backup with the original software and Python minor version. A restore loses later writes and deletions and can bring back excised content.
 
 ## Changes in 1.0.2
 
@@ -179,7 +187,9 @@ The package source allowlist includes the library, tests, examples, metadata, lo
 
 Release qualification inspects the actual wheel/source archive, installs each into an isolated environment outside the checkout, verifies dependency sources and installed package origin, and exercises synthetic library/CLI behavior. The repository's changed-path selection and final bare full gate bind the final release source. Their exact results and artifact digests belong to the release receipt and GitHub release notes; historical development runs are preserved separately.
 
-The configured per-file limit is tested with small synthetic fixtures. No 100 MiB stress test, full-RAG boundary run, memory benchmark or performance gate is part of this release. The known pinned mdBook/admonish version warning remains separate from successful generated-link, asset, anchor, search and print checks. The 0.2.1 and 0.2.2 guide edits were version, responsiveness and dependency wording only; the 0.3.0 guide edits describe user-owned mirrors, the `grant` command and the new reconcile options, and no new manual browser inspection is claimed for them. Human CLI/library usability judgments remain open.
+The release comparison measures source commit latency, background work and permanent removal separately on synthetic shelves with local providers. Acknowledged writes depend on the [storage contract](project/ADOPTION.md#storage-and-release-limits). Process exits and simulated I/O failures cannot qualify a production mount, controller or power supply. Prior disclosures, caller-owned copies, device remnants and backups remain outside managed disposal. The configured per-file limit is tested with small synthetic fixtures. The release makes no claim about 100 MiB workloads, live model latency or peak memory.
+
+The known pinned mdBook/admonish version warning remains separate from successful generated-link, asset, anchor, search and print checks. The 0.2.1 and 0.2.2 guide edits were version, responsiveness and dependency wording only; the 0.3.0 guide edits describe user-owned mirrors, the `grant` command and the new reconcile options, and no new manual browser inspection is claimed for them. Human CLI/library usability judgments remain open.
 
 ### Earlier qualification record
 

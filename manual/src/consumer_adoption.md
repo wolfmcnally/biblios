@@ -78,7 +78,7 @@ Keep the original operation after refusal. A successfully rolled-back publicatio
 
 ## Coordinate history and cutover
 
-**A successful `DeleteEntry` or `remove` permanently erases selected history, edited mirrors, conversions, search data and unshared bytes.** This applies to older supported shelves as well. Deleting a snapshot drops that owner. Ordinary removal never grants access to purge unrelated history. Preserve wanted copies, upgrade all clients together and keep the full directory under one owner. Old readers refuse the managed format.
+**A successful `DeleteEntry` or `remove` permanently erases selected history, edited mirrors, conversions, search data and unshared bytes.** This applies to older supported shelves as well. Deleting a snapshot drops that owner. Ordinary removal never grants access to purge unrelated history. Preserve wanted copies, upgrade all clients together and keep the full directory under one owner. Version 1.0.2 can still modify an upgraded shelf. Restore a complete closed pre-upgrade backup for rollback. This loses later changes and can bring back excised content.
 
 Replacing a file immediately stops its previous version from serving. Cleanup batches the disposal of unneeded versions and index data. Close can leave work pending. Check `cleanup_status()` and use `drain_cleanup()` to finish while holding an owned writable local binding. An independent reference can keep the bytes alive. Refresh `bound.binding` and your current revision after disposal. Reader or writer contention can defer cleanup. Reopen the local shelf with `open_shelf` after an interruption and retry the exact request. A redacted replay reports the original revision without disclosing the removed contents.
 
