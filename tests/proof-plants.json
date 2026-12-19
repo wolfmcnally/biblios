@@ -59,6 +59,16 @@
       "with": "        with call_scope():"
     }
   },
+  "pytest:project/tests/test_cleanup.py::test_first_delete_rejection_preserves_format_and_request": {
+    "command": "./bin/test -n 0 'project/tests/test_cleanup.py::test_first_delete_rejection_preserves_format_and_request' -q --tb=short",
+    "defect": "Publish a new format during a known first-use abort.",
+    "expect": "rejection migrated shelf",
+    "plant": {
+      "path": "project/biblios/cleanup.py",
+      "replace": "        (root / _LEDGER).unlink()",
+      "with": "        _publish(root, manifest)\n        (root / _LEDGER).unlink()"
+    }
+  },
   "pytest:project/tests/test_cleanup.py::test_history_of_an_independent_writer_survives_a_shared_edit": {
     "command": "./bin/test -n 0 'project/tests/test_cleanup.py::test_history_of_an_independent_writer_survives_a_shared_edit' -q",
     "defect": "Ignore a committed historical write by another entry when its current bytes no longer match.",
@@ -215,6 +225,16 @@
       "path": "project/biblios/config.py",
       "replace": "    palace = load_palace_settings(paths, root=root)\n",
       "with": "    palace = load_palace_settings(paths[:1], root=root)\n"
+    }
+  },
+  "pytest:project/tests/test_consumer_history.py::test_borrowed_interruption_before_dispatch_needs_positive_evidence": {
+    "command": "./bin/test -n 0 'project/tests/test_consumer_history.py::test_borrowed_interruption_before_dispatch_needs_positive_evidence' -q --tb=short",
+    "defect": "Declare a request unsubmitted based on unknown status before requiring the authorized preview.",
+    "expect": "excision-not-submitted",
+    "plant": {
+      "path": "project/biblios/history.py",
+      "replace": "        # Preview checks the token against every reservation and re-computes",
+      "with": "        raise ConsumerError(\"excision-not-submitted\", stage=\"history\")\n        # Preview checks the token against every reservation and re-computes"
     }
   },
   "pytest:project/tests/test_consumer_history.py::test_retained_references_and_snapshot_keep_exact_old_bytes_after_deletion": {

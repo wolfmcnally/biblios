@@ -1177,8 +1177,7 @@ def open_shelf(root: Path) -> Shelf:
     root = Path(root).resolve()
     for _attempt in range(3):
         manifest = ShelfManifest.read(root / MANIFEST_NAME)
-        if manifest.schema == cleanup.MANAGED_SCHEMA:
-            cleanup.recover(root, manifest)
+        cleanup.recover(root, manifest)
         if manifest.mode == "sealed":
             if not (root / SEAL_NAME).is_file():
                 raise BibliosError(

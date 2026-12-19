@@ -28,6 +28,8 @@ from castle.namespace import (
     SnapshotView,
     canonical_bytes,
     execute_namespace,
+    namespace_operation,
+    open_namespace,
     read_namespace,
     recover_namespace,
 )
@@ -1195,23 +1197,27 @@ def excise(
         # explicit purge, even if no ordinary replacement ran before it.
         local = cleanup._custody(bound._shelf) is None
         if local:
-            cleanup.enable(bound._shelf)
-        if bound._shelf.manifest.schema == cleanup.MANAGED_SCHEMA:
+            cleanup.enable(bound._shelf, pending=document)
+            document.update(
+                predecessor=bound.binding.castle_root.name,
+                namespace=bound.binding.namespace_id,
+            )
+        if local or bound._shelf.manifest.schema == cleanup.MANAGED_SCHEMA:
             document["removed_entries"] = sorted(proposed.entry_ids)
             document["receipts"] = cleanup.receipts(bound._shelf, request.selection.operation_ids)
         previous = _marker(bound.binding).read_bytes() if _marker(bound.binding).exists() else None
+        document["previous"] = json.loads(previous) if previous else None
         if local and successor.castle_root.parent == bound.binding.root:
             # Only the local owner can delegate recovery to directory open.
             # The marker is a cleanup recipe. Castle alone decides the outcome.
             document.update(
-                predecessor=bound.binding.castle_root.name,
                 expected=asdict(bound.binding.expected_cas),
-                namespace=bound.binding.namespace_id,
                 shelf=bound.binding.shelf_id,
                 revision=request.expected_revision,
-                previous=json.loads(previous) if previous else None,
             )
             document["local_digest"] = cleanup.recipe_digest(document)
+        else:
+            document["external_digest"] = cleanup.recipe_digest(document, bound.binding)
         save_checkpoint(_marker(bound.binding), document, stage="history")
         try:
             result = execute_namespace(
@@ -1225,9 +1231,7 @@ def excise(
             )
         except NamespaceError as error:
             if error.effect == "none":
-                cleanup.restore_marker(
-                    _marker(bound.binding), json.loads(previous) if previous else None
-                )
+                cleanup.abort_delete(bound.binding.root, document, _marker(bound.binding))
             else:
                 bound._close_after_excision()
             raise ConsumerError(error.code, stage="history", effect=error.effect) from error
@@ -1254,12 +1258,64 @@ def excise(
         )
 
 
+def _check_unsubmitted(
+    binding: ShelfBinding,
+    session: AuthorizedSession,
+    compiled: MutationRequest,
+    document: dict,
+) -> None:
+    """Only an admitted, unchanged predecessor can prove a fresh reservation is possible."""
+    from biblios import cleanup
+    from biblios.shelf import MANIFEST_NAME, ShelfManifest
+
+    session.check_authorized("recover")
+    try:
+        owner = open_namespace(binding.namespace_root, binding.castle_root, session)
+    except NamespaceError:
+        # A prepared or retired predecessor refuses ordinary admission. Only
+        # Castle's explicit recovery path below can establish its outcome.
+        return
+    with owner:
+        info = owner.info()
+        manifest = ShelfManifest.read(binding.root / MANIFEST_NAME)
+        if (
+            manifest.shelf_id != binding.shelf_id
+            or manifest.mode != "dynamic"
+            or info.namespace_id != binding.namespace_id
+            or info.cas != binding.expected_cas
+            or info.revision != compiled.expected_revision
+            or Path(document["successor_root"]).exists()
+            or namespace_operation(owner, compiled.operation_id).state != "unknown"
+        ):
+            raise ConsumerError("recovery-binding-mismatch", stage="history")
+        # Preview checks the token against every reservation and re-computes
+        # the exact closure. An unknown operation alone authorizes nothing.
+        proposal = read_namespace(
+            owner,
+            ReadRequest(
+                info.namespace_id,
+                info.cas,
+                info.revision,
+                "preview-excision",
+                {"operation_id": compiled.operation_id, **compiled.args},
+            ),
+        ).value
+        if proposal.request != compiled:
+            raise ConsumerError("recovery-binding-mismatch", stage="history")
+        cleanup.abort_delete(binding.root, document, _marker(binding))
+        raise ConsumerError("excision-not-submitted", stage="history")
+
+
 def recover_excision(
     binding: ShelfBinding,
     session: AuthorizedSession,
     request: ExcisionRequest,
 ) -> ExcisionResult:
-    """Explicit original roots/token only; no automatic open or predecessor fallback."""
+    """Resume with the saved binding and request, or prove no reservation was made.
+
+    A proven pre-dispatch interruption restores the previous marker and raises
+    excision-not-submitted. Only the original caller can choose to submit again.
+    """
     try:
         binding.validate_paths()
         successor = _successor(binding, request, recovery=True)
@@ -1267,7 +1323,8 @@ def recover_excision(
         compiled = _compile(binding, request)
         digest = hashlib.sha256(canonical_bytes(asdict(compiled))).hexdigest()
         if (
-            document["operation_id"] != request.operation_id
+            document["state"] not in {"pending", "complete"}
+            or document["operation_id"] != request.operation_id
             or document["request_sha256"] != digest
             or document["successor_root"] != str(request.successor_root)
         ):
@@ -1278,14 +1335,25 @@ def recover_excision(
         with writer_lock(binding.palace_root, operation="consumer excision recovery"):
             if document != json.loads(_marker(binding).read_text()):
                 raise ConsumerError("recovery-binding-mismatch", stage="history")
-            if (
-                "local_digest" in document
-                and cleanup.recipe_digest(document) != document["local_digest"]
-            ):
+            if "external_digest" in document:
+                if (
+                    "local_digest" in document
+                    or document["state"] != "pending"
+                    or cleanup.recipe_digest(document, binding) != document["external_digest"]
+                ):
+                    raise ConsumerError("recovery-binding-mismatch", stage="history")
+            elif "local_digest" in document:
+                if cleanup.recipe_digest(document) != document["local_digest"]:
+                    raise ConsumerError("recovery-binding-mismatch", stage="history")
+            elif "previous" in document:
+                # Older explicit markers contain neither field. A damaged new
+                # record cannot silently acquire the legacy resume-only path.
                 raise ConsumerError("recovery-binding-mismatch", stage="history")
             cleanup._check_artifacts(binding)
             cleanup._check_tree(successor.castle_root)
             cleanup._ready(binding.palace_root, binding.mirror_root)
+            if "external_digest" in document:
+                _check_unsubmitted(binding, session, compiled, document)
             result = recover_namespace(
                 binding.namespace_root,
                 binding.castle_root,

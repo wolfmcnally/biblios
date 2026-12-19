@@ -562,3 +562,55 @@ def test_delete_serializes_retry_and_invalidates_open_listing(tmp_path, monkeypa
         assert [item.replayed for item in results] == [False, True]
         assert results[0].revision_after == results[1].revision_after
         assert list(listing) == [], "a paused listing returned an excised child"
+
+
+def test_first_delete_rejection_preserves_format_and_request(tmp_path, monkeypatch):
+    from castle.namespace import NamespaceError
+
+    for explicit in (False, True):
+        fixture = consumer_fixture(tmp_path / str(explicit))
+        try:
+            bound = fixture.reopen()
+            root = bound.binding.root
+            entry = bound.curate(fixture.request()).mutation.affected_entry_ids[0]
+            revision = bound.view.revision
+            op = identifier()
+            manifest = (root / "shelf.json").read_bytes()
+            if explicit:
+                proposal = bound.preview_excision(
+                    history.ExcisionRequest(
+                        op,
+                        revision,
+                        history.ExcisionSelection((bound.resolve(entry).cas_id,), (entry,)),
+                        (),
+                        root / "next",
+                    )
+                )
+                call, request = bound.excise, proposal.request
+                target, name = history, "execute_namespace"
+            else:
+                call, request = bound.curate, CurationRequest(op, revision, DeleteEntry(entry))
+                target, name = cleanup, "execute_cleanup"
+
+            def reject(*args, **kwargs):
+                raise NamespaceError("namespace-revision-conflict", effect="none")
+
+            with monkeypatch.context() as fault:
+                fault.setattr(target, name, reject)
+                try:
+                    call(request)
+                except ConsumerError as error:
+                    assert error.effect == "none"
+                else:
+                    raise AssertionError("rejected deletion reported success")
+            assert (root / "shelf.json").read_bytes() == manifest, "rejection migrated shelf"
+            assert not (root / "cleanup.sqlite").exists()
+            assert bound.view.revision == revision and bound.download(entry) == b"fixture body"
+            assert bound.operation(op).state == "unknown"
+            result = call(request)
+            assert (result.mutation.operation_id, result.mutation.revision_after) == (
+                op,
+                revision + 1,
+            )
+        finally:
+            fixture.close()

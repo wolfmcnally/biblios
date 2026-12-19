@@ -111,6 +111,14 @@ def has_tables(db: sqlite3.Connection) -> bool:
     )
 
 
+def _initialized(db: sqlite3.Connection, manifest: ShelfManifest) -> bool:
+    # A first writer can die before the initial schema transaction commits.
+    # No request can have been dispatched from an uninitialized /1 ledger.
+    return manifest.schema == MANAGED_SCHEMA or bool(
+        db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='owner'").fetchone()
+    )
+
+
 def _state(db: sqlite3.Connection, shelf_id: str) -> tuple[str, str, dict | None]:
     row = db.execute("SELECT shelf,namespace,castle,intent FROM owner WHERE id=1").fetchone()
     if not row or row[0] != shelf_id:
@@ -285,12 +293,18 @@ def _local(shelf: Shelf, *, exclusive: bool) -> None:
     validate_handle(binding, shelf._handle)
 
 
-def enable(shelf: Shelf) -> None:
-    """Declare the capability before creating work an older writer cannot honor."""
-    from biblios.shelf import MANIFEST_NAME
-
+def enable(shelf: Shelf, *, pending: dict | None = None) -> None:
+    """Defer a first deletion's format change until Castle has retired the store."""
     if shelf.manifest.schema == MANAGED_SCHEMA:
         return
+    if pending is not None:
+        # Only an exclusively created file belongs to this attempt on abort.
+        try:
+            (shelf.root / _LEDGER).touch(mode=0o600, exist_ok=False)
+        except FileExistsError:
+            pass
+        else:
+            pending["created_ledger"] = True
     with ledger(shelf.root, create=True) as db:
         db.executescript("""
             BEGIN IMMEDIATE;
@@ -323,9 +337,43 @@ def enable(shelf: Shelf) -> None:
             None,
         ):
             raise _recovery()
-    current = replace(shelf.manifest, schema=MANAGED_SCHEMA)
-    save_checkpoint(shelf.root / MANIFEST_NAME, asdict(current), stage="history")
-    shelf.manifest = current
+    if pending is None:
+        shelf.manifest = _publish(shelf.root, shelf.manifest)
+
+
+def _publish(root: Path, manifest: ShelfManifest) -> ShelfManifest:
+    from biblios.shelf import MANIFEST_NAME
+
+    if manifest.schema == MANAGED_SCHEMA:
+        return manifest
+    current = replace(manifest, schema=MANAGED_SCHEMA)
+    save_checkpoint(root / MANIFEST_NAME, asdict(current), stage="history")
+    return current
+
+
+def abort_delete(root: Path, document: dict, marker: Path | None = None) -> None:
+    """Under both writer locks, undo only this attempt's provisional bookkeeping."""
+    from biblios.shelf import MANIFEST_NAME, ShelfManifest
+
+    if document.get("created_ledger"):
+        manifest = ShelfManifest.read(root / MANIFEST_NAME)
+        with ledger(root) as db:
+            if manifest.schema == MANAGED_SCHEMA or _state(db, manifest.shelf_id) != (
+                document["namespace"],
+                document["predecessor"],
+                None if marker else document,
+            ):
+                raise _recovery()
+    if marker is not None:
+        restore_marker(marker, document["previous"])
+    if document.get("created_ledger"):
+        (root / _LEDGER).unlink()
+        sync_directory(root)
+    elif marker is None:
+        with ledger(root, write=True) as db:
+            if _state(db, document["shelf"])[2] != document:
+                raise _recovery()
+            db.execute("UPDATE owner SET intent=NULL")
 
 
 def status(shelf: Shelf) -> CleanupStatus:
@@ -582,6 +630,8 @@ def receipts(shelf: Shelf, operations) -> list[list]:
 
 def external(binding, document: dict) -> None:
     """Settle only the versions selected by the explicit owner, also on recovery."""
+    from biblios.shelf import MANIFEST_NAME, ShelfManifest
+
     if "removed_entries" not in document:
         return
     root = binding.root.resolve()
@@ -600,6 +650,7 @@ def external(binding, document: dict) -> None:
             )
         db.executemany("INSERT OR IGNORE INTO retired VALUES(?,?,?,?,?,?)", document["receipts"])
         db.execute("UPDATE owner SET castle=?,failure=NULL", (successor,))
+    _publish(root, ShelfManifest.read(root / MANIFEST_NAME))
 
 
 def _snapshots(found, selected: set[str], drop: str | None) -> tuple[tuple[dict, ...], list[str]]:
@@ -883,9 +934,10 @@ def _batch(
         ],
         "receipts": records,
     }
-    enable(shelf)
+    enable(shelf, pending=doc)
     with ledger(shelf.root, write=True) as db:
         db.execute("UPDATE owner SET intent=?", (json.dumps(doc),))
+    aborted = False
     try:
         if proposed:
             successor = _location(shelf.root, "castle-" + token)
@@ -898,19 +950,15 @@ def _batch(
                 )
             except NamespaceError as error:
                 if error.effect == "none" and not shelf._handle.closed:
-                    with ledger(shelf.root, write=True) as db:
-                        db.execute("UPDATE owner SET intent=NULL")
+                    abort_delete(shelf.root, doc)
+                    aborted = True
                     raise ConsumerError(error.code, stage="history") from error
                 raise
             _install(shelf, successor, result.cas_binding)
         _complete(shelf, doc)
         return replace(issued, cas_binding=shelf._cas) if issued else None
     except BaseException as error:
-        if (
-            isinstance(error, ConsumerError)
-            and error.effect == "none"
-            and not status_pending(shelf)
-        ):
+        if aborted:
             raise
         # No read or mutation may pass this facade after uncertain disposition.
         shelf.close()
@@ -939,7 +987,7 @@ def _install(shelf: Shelf, path: Path, expected: StoreIdentity) -> None:
 
 def status_pending(shelf: Shelf) -> bool:
     with ledger(shelf.root) as db:
-        return _state(db, shelf.shelf_id)[2] is not None
+        return _initialized(db, shelf.manifest) and _state(db, shelf.shelf_id)[2] is not None
 
 
 def _complete(shelf: Shelf, doc: dict) -> None:
@@ -962,6 +1010,7 @@ def _complete(shelf: Shelf, doc: dict) -> None:
         original = replace(binding, castle_root=_location(shelf.root, doc["predecessor"]))
         _finish(original, doc, shelf._cas.epoch_id)
         return
+    shelf.manifest = _publish(shelf.root, shelf.manifest)
     _finish(binding, doc, shelf._cas.epoch_id)
     _check_artifacts(binding)
     # A completed caller transition belongs to its original epoch. A later
@@ -1017,9 +1066,15 @@ def remove(shelf: Shelf, request: MutationRequest) -> MutationResult:
             return result
 
 
-def recipe_digest(document: dict) -> str:
-    """Detect damage to the immutable part of a local disposition recipe."""
-    frozen = {k: v for k, v in document.items() if k not in {"local_digest", "kept"}}
+def recipe_digest(document: dict, binding: ShelfBinding | None = None) -> str:
+    """Detect damage to immutable inputs, including caller-managed paths."""
+    frozen = {
+        k: v for k, v in document.items() if k not in {"local_digest", "external_digest", "kept"}
+    }
+    if binding is not None:
+        frozen["binding"] = {
+            k: str(v) if isinstance(v, Path) else v for k, v in asdict(binding).items()
+        }
     return hashlib.sha256(canonical_bytes(frozen)).hexdigest()
 
 
@@ -1035,11 +1090,13 @@ def recover(root: Path, manifest: ShelfManifest) -> None:
     """Resume only the exact locally authorized transition. Never guess a root."""
     from biblios.shelf import NAMESPACE_DIR, NAMESPACE_LOCK, Shelf
 
-    if manifest.schema != MANAGED_SCHEMA:
+    if manifest.schema != MANAGED_SCHEMA and not (root / _LEDGER).exists():
         return
     # SQLite needs a writable connection to roll back an interrupted ledger
     # transaction before the first read. A sealed reader must never do so.
     with ledger(root, write=manifest.mode == "dynamic") as db:
+        if not _initialized(db, manifest):
+            return
         namespace, leaf, doc = _state(db, manifest.shelf_id)
     marker = root / "palace" / "consumer-excision.json"
     explicit = doc is None
@@ -1107,13 +1164,10 @@ def recover(root: Path, manifest: ShelfManifest) -> None:
                     _complete(shelf, doc)
                 elif (
                     leaf == predecessor.name
+                    and not successor.exists()
                     and namespace_operation(original, token).state == "unknown"
                 ):
-                    if explicit:
-                        restore_marker(marker, doc["previous"])
-                    else:
-                        with ledger(root, write=True) as db:
-                            db.execute("UPDATE owner SET intent=NULL")
+                    abort_delete(root, doc, marker if explicit else None)
                 else:
                     raise _recovery()
                 return
@@ -1215,6 +1269,12 @@ def resume(shelf: Shelf) -> None:
         from biblios.binding import validate_disposition
 
         validate_disposition(shelf.palace_store, shelf._cas.epoch_id)
+    if (
+        shelf.manifest.schema != MANAGED_SCHEMA
+        and (shelf.root / _LEDGER).exists()
+        and status_pending(shelf)
+    ):
+        raise _recovery()
     if shelf.manifest.schema == MANAGED_SCHEMA:
         with ledger(shelf.root, write=not shelf.sealed and _custody(shelf) is None) as db:
             namespace, path, intent = _state(db, shelf.shelf_id)

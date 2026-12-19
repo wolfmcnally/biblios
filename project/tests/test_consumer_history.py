@@ -475,3 +475,80 @@ def test_real_process_interruption_requires_exact_recovery_and_preserves_indexed
         assert named == [], "recovery left the selected entry id in a Biblios record"
     finally:
         reader.close()
+
+
+def test_borrowed_interruption_before_dispatch_needs_positive_evidence(tmp_path, monkeypatch):
+    """The only cross-process inputs are the saved binding, approved request and domain."""
+    from castle.namespace import NamespaceError
+
+    child = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from tests.test_consumer_history import _crash_cutover; "
+            "from pathlib import Path; from biblios import history; import os, sys; "
+            "history.execute_namespace = lambda *args: os._exit(77); "
+            "_crash_cutover(Path(sys.argv[1]), 'derived-pending')",
+            str(tmp_path),
+        ],
+        env=dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1])),
+        timeout=30,
+    )
+    assert child.returncode == 77
+    saved = json.loads((tmp_path / "recovery-input.json").read_text())
+    binding = binding_from_document(saved["binding"])
+    data = saved["request"]
+    request = ExcisionRequest(
+        data["operation_id"],
+        data["expected_revision"],
+        ExcisionSelection(**{k: tuple(v) for k, v in data["selection"].items()}),
+        (),
+        Path(data["successor_root"]),
+    )
+
+    def session():
+        return LocalSession(
+            binding.namespace_root, binding.castle_root, binding.root / "namespace.lock"
+        )
+
+    marker = binding.palace_root / "consumer-excision.json"
+    original = marker.read_bytes()
+    with pytest.raises(ConsumerError, match="recovery-binding-mismatch"):
+        recover_excision(binding, session(), replace(request, expected_revision=0))
+    with pytest.raises(ConsumerError, match="recovery-binding-mismatch"):
+        recover_excision(replace(binding, scratch_root=binding.root / "other"), session(), request)
+    request.successor_root.mkdir()
+    with pytest.raises(ConsumerError, match="recovery-binding-mismatch"):
+        recover_excision(binding, session(), request)
+    request.successor_root.rmdir()
+    refused = session()
+    authorize = refused.check_authorized
+
+    def deny_preview(kind):
+        if kind == "excision-inventory":
+            raise NamespaceError("namespace-access-denied")
+        authorize(kind)
+
+    monkeypatch.setattr(refused, "check_authorized", deny_preview)
+    with pytest.raises(ConsumerError, match="namespace-access-denied"):
+        recover_excision(binding, refused, request)
+    assert marker.read_bytes() == original
+    marker.unlink()
+    with pytest.raises(ConsumerError) as missing:
+        recover_excision(binding, session(), request)
+    assert missing.value.effect == "recovery-required"
+    incomplete = json.loads(original)
+    del incomplete["external_digest"]
+    marker.write_text(json.dumps(incomplete))
+    with pytest.raises(ConsumerError, match="recovery-binding-mismatch"):
+        recover_excision(binding, session(), request)
+    marker.write_bytes(original)
+    with pytest.raises(ConsumerError, match="excision-not-submitted") as stopped:
+        recover_excision(binding, session(), request)
+    assert stopped.value.effect == "none" and not marker.exists()
+    with open_bound_shelf(replace(binding, ownership="owned"), session()) as fresh:
+        assert fresh.view.revision == request.expected_revision
+        assert fresh.download(saved["selected"]) == b"selected-secret-marker"
+        result = fresh.excise(request)
+        assert result.mutation.operation_id == request.operation_id
+        assert result.mutation.revision_after == request.expected_revision + 1
