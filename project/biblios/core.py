@@ -5338,7 +5338,7 @@ class _Run:
             self.root,
             "removed" if prepared.action == "remove" else "update",
             None if record is None else record.source_cas_id,
-            None if record is None else record.mirror_sha256,
+            None if record is None or record.converter == EDIT_CONVERTER else record.mirror_sha256,
             stage.operation_id,
             stage.observed_revision,
         )

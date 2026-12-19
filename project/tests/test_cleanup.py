@@ -519,6 +519,60 @@ def test_only_current_text_reaches_a_union_rerank_and_its_retry(tmp_path, monkey
         ), "superseded text survived the provider boundary"
 
 
+@pytest.mark.parametrize("case", ["accepted", "earlier", "generated"])
+def test_cleanup_distinguishes_indexed_edits_from_renderings(tmp_path, monkeypatch, case):
+    """An accepted hand edit can match both saved digests without being a conversion."""
+    from biblios import mirrors
+
+    monkeypatch.setattr(cleanup, "wake", lambda shelf: None)
+    shelf, settings = make_shelf(tmp_path)
+    edit = b"my own annotated transcript"
+    with shelf:
+        entry = shelf.add("book.txt", b"first chapter").entry_id
+        embedder = HashEmbedder()
+        assert shelf.reconcile(settings, embedder=embedder).accepted
+        if case != "generated":
+            shelf.mirror_path(entry).write_bytes(edit)
+            assert shelf.reconcile(settings, entry_ids=(entry,), embedder=embedder).accepted
+        shelf.update("book.txt", b"second chapter")
+        assert shelf.reconcile(settings, embedder=embedder).accepted
+        (copy,) = mirrors.retained_files(shelf.mirror_root, entry)
+        proof = mirrors.retention_directory(shelf.palace_store, entry) / (copy.name + ".json")
+        record = json.loads(proof.read_text())
+        if case == "accepted":
+            assert record["recorded_mirror_sha256"] is None, "credited edit to converter"
+        if case == "earlier":
+            # Older writers put the last accepted digest here even for an edit.
+            record["recorded_mirror_sha256"] = record["mirror_sha256"]
+            proof.write_text(json.dumps(record))
+        if case == "generated":
+            sync = history.sync_directory
+
+            def interrupt(directory):
+                if directory == shelf.mirror_root and not copy.exists():
+                    raise OSError("mirror sync failed")
+                sync(directory)
+
+            with monkeypatch.context() as fault:
+                fault.setattr(history, "sync_directory", interrupt)
+                with pytest.raises(ConsumerError) as failed:
+                    shelf.drain_cleanup()
+                assert failed.value.effect == "recovery-required"
+                assert not copy.exists()
+                assert proof.exists(), "lost provenance before durable removal"
+
+    with open_shelf(shelf.root) as owner:
+        assert not owner.drain_cleanup().pending
+        assert owner.download(entry) == b"second chapter"
+        assert b"second chapter" in owner.mirror_path(entry).read_bytes()
+        if case == "generated":
+            assert not proof.exists() and not mirrors.retained_files(owner.mirror_root, entry)
+        else:
+            assert copy.is_file() and copy.read_bytes() == edit, "lost an accepted edit"
+            assert json.loads(proof.read_text())["source_cas_id"] is None
+        assert owner.verify().ok
+
+
 def test_removal_erases_owned_files_and_sqlite_payloads(tmp_path):
     """Check every file after close, including the retained mirror and free SQLite pages."""
     shelf, settings = make_shelf(tmp_path)

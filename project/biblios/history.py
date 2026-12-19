@@ -11,7 +11,7 @@ import json
 import shutil
 import sqlite3
 from collections.abc import Collection
-from contextlib import closing
+from contextlib import closing, nullcontext
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -861,7 +861,7 @@ def _compact(conn: sqlite3.Connection) -> None:
 _CLAIM = ".excising"
 
 
-def _dispose_retained(binding: ShelfBinding, entries, contents) -> tuple[str, ...]:
+def _dispose_retained(binding: ShelfBinding, store, entries, contents, pairs) -> tuple[str, ...]:
     """Dispose of the retained mirror files a content selection provably produced, and
     return the names of those kept.
 
@@ -883,28 +883,33 @@ def _dispose_retained(binding: ShelfBinding, entries, contents) -> tuple[str, ..
     neither disposed of nor reported. Nothing scans for it."""
     from biblios.mirrors import _rename, digest
 
-    if not contents:
-        return ()
     wanted, kept = set(contents), []
     root = binding.mirror_root.resolve()
     for entry_id in entries:
         records = _records_directory(binding, entry_id)
         if not records.is_dir():
             continue
+        disposed = []
         for record_file in sorted(records.glob("*.json")):
             record = json.loads(record_file.read_text())
-            if record.get("source_cas_id") not in wanted:
+            source = record.get("source_cas_id")
+            if source not in wanted and source not in pairs.get(entry_id, ()):
                 continue
             name = str(record.get("retained", ""))
             file = binding.mirror_root / name
             claim = binding.mirror_root / (name + _CLAIM)
-            if "/" in name or not name.startswith(entry_id + ".md"):
+            if (
+                "/" in name
+                or not name.startswith(entry_id + ".md.retained-")
+                or record.get("entry_id") != entry_id
+                or record_file.name != name + ".json"
+            ):
                 raise ConsumerError(
                     "artifact-outside-domain", stage="history", effect="recovery-required"
                 )
             if not claim.exists() and not claim.is_symlink():
                 if not file.exists() and not file.is_symlink():
-                    record_file.unlink()  # disposed of by an interrupted earlier pass
+                    disposed.append(record_file)  # possibly unlinked before interruption
                     continue
                 if file.is_symlink():
                     kept.append(name)
@@ -918,15 +923,27 @@ def _dispose_retained(binding: ShelfBinding, entries, contents) -> tuple[str, ..
                     "artifact-outside-domain", stage="history", effect="recovery-required"
                 )
             present = digest(claim.read_bytes())
-            if present == record.get("mirror_sha256") == record.get("recorded_mirror_sha256"):
+            # An accepted mirror can be a user's edit. Earlier writers recorded its
+            # digest too. Require the exact rendering under this entry and source.
+            if (
+                present == record.get("mirror_sha256") == record.get("recorded_mirror_sha256")
+                and name.endswith("-" + present)
+                and store is not None
+                and store.has_rendering(entry_id, source, present)
+            ):
                 claim.unlink()
-                record_file.unlink()
+                disposed.append(record_file)
                 continue
             try:
                 _rename(claim, file, "noreplace")
                 kept.append(name)
             except FileExistsError:
                 kept.append(claim.name)
+        # Make the unlinks and restorations durable before forgetting their proof.
+        if binding.mirror_root.exists():
+            sync_directory(binding.mirror_root)
+        for record_file in disposed:
+            record_file.unlink()
         sync_directory(records)
     return tuple(sorted(kept))
 
@@ -1017,6 +1034,7 @@ def _disposition(binding: ShelfBinding, document: dict) -> tuple[str, ...]:
     contents = document.get("content_ids", [])
     pairs = document.get("pairs", {})
     _check_recovery_stages(binding, selected, contents, pairs)
+    from biblios.derived import read_derived
     from biblios.mirrors import retained_files, retention_directory
 
     for entry_id in selected:
@@ -1041,17 +1059,16 @@ def _disposition(binding: ShelfBinding, document: dict) -> tuple[str, ...]:
             )
         if records.exists():
             shutil.rmtree(records)
-    recorded, expected = _recorded_by_content(
-        binding, document.get("retained_entries", []), contents, pairs
-    )
-    kept_live = _dispose_recorded_mirrors(binding, expected)
-    # The checkpoint or grant proving an unlink must survive until the unlink does.
-    if expected and binding.mirror_root.exists():
-        sync_directory(binding.mirror_root)
-    _retire_index(binding, [*selected, *recorded], tables=document.get("table_ids", ()))
-    kept = _dispose_retained(binding, document.get("retained_entries", []), contents)
-    for entry, old in pairs.items():
-        kept += _dispose_retained(binding, [entry], old)
+    entries = document.get("retained_entries", [])
+    store = read_derived(binding.palace_root) if entries else None
+    with closing(store) if store is not None else nullcontext():
+        recorded, expected = _recorded_by_content(binding, store, entries, contents, pairs)
+        kept_live = _dispose_recorded_mirrors(binding, expected)
+        # The checkpoint or grant proving an unlink must survive until the unlink does.
+        if expected and binding.mirror_root.exists():
+            sync_directory(binding.mirror_root)
+        _retire_index(binding, [*selected, *recorded], tables=document.get("table_ids", ()))
+        kept = _dispose_retained(binding, store, entries, contents, pairs)
     _supersede_recorded(binding, recorded)
     _dispose_versions(binding, pairs)
     _dispose_stores(binding, selected, contents)
@@ -1095,23 +1112,17 @@ def _dispose_versions(binding: ShelfBinding, pairs) -> None:
         _compact(conn)
 
 
-def _recorded_by_content(binding: ShelfBinding, entries, contents, pairs):
+def _recorded_by_content(binding: ShelfBinding, store, entries, contents, pairs):
     """Separate accepted index owners from unaccepted first writes before scrubbing."""
-    from contextlib import ExitStack
-
-    from biblios.derived import read_derived, read_volatile
+    from biblios.derived import read_volatile
     from biblios.mirrors import EDIT_CONVERTER
 
     recorded = {}
     expected: dict[str, str | None] = {}
-    store = read_derived(binding.palace_root) if entries else None
     if store is None:
         return recorded, expected
-    with ExitStack() as stack:
-        stack.enter_context(closing(store))
-        queue = read_volatile(binding.palace_root)
-        if queue:
-            stack.enter_context(closing(queue))
+    queue = read_volatile(binding.palace_root)
+    with closing(queue) if queue is not None else nullcontext():
         wanted = set(contents)
         for entry in entries:
             old = pairs.get(entry, ())

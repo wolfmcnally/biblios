@@ -149,6 +149,36 @@
       "with": "                or False"
     }
   },
+  "pytest:project/tests/test_cleanup.py::test_cleanup_distinguishes_indexed_edits_from_renderings[accepted]": {
+    "command": "./bin/test -n 0 'project/tests/test_cleanup.py::test_cleanup_distinguishes_indexed_edits_from_renderings[accepted]' -q --tb=short",
+    "defect": "Record the last accepted hand edit as a generated rendering.",
+    "expect": "credited edit to converter",
+    "plant": {
+      "path": "project/biblios/core.py",
+      "replace": "            None if record is None or record.converter == EDIT_CONVERTER else record.mirror_sha256,\n            stage.operation_id,",
+      "with": "            None if record is None else record.mirror_sha256,\n            stage.operation_id,"
+    }
+  },
+  "pytest:project/tests/test_cleanup.py::test_cleanup_distinguishes_indexed_edits_from_renderings[earlier]": {
+    "command": "./bin/test -n 0 'project/tests/test_cleanup.py::test_cleanup_distinguishes_indexed_edits_from_renderings[earlier]' -q --tb=short",
+    "defect": "Trust a retained digest without the corresponding conversion.",
+    "expect": "lost an accepted edit",
+    "plant": {
+      "path": "project/biblios/history.py",
+      "replace": "                and store.has_rendering(entry_id, source, present)",
+      "with": "                and True"
+    }
+  },
+  "pytest:project/tests/test_cleanup.py::test_cleanup_distinguishes_indexed_edits_from_renderings[generated]": {
+    "command": "./bin/test -n 0 'project/tests/test_cleanup.py::test_cleanup_distinguishes_indexed_edits_from_renderings[generated]' -q --tb=short",
+    "defect": "Drop the record before the mirror directory sync.",
+    "expect": "lost provenance before durable removal",
+    "plant": {
+      "path": "project/biblios/history.py",
+      "replace": "                claim.unlink()\n                disposed.append(record_file)",
+      "with": "                claim.unlink()\n                record_file.unlink()"
+    }
+  },
   "pytest:project/tests/test_cleanup.py::test_delete_refuses_unsupported_index_durability_before_retirement": {
     "command": "./bin/test -n 0 'project/tests/test_cleanup.py::test_delete_refuses_unsupported_index_durability_before_retirement' -q --tb=short",
     "defect": "Open the index during retirement preflight without checking required write settings.",
