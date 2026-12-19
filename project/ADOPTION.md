@@ -36,6 +36,16 @@ Pass composed settings to `bound.curate(request, settings=settings)` to apply `b
 
 For an interrupted ordinary namespace write, retain the entire shelf and the original operation. If admission reports `namespace-storage-recovery-required`, including during a tag write, the owner must first establish that the prior writer cannot continue. Use Castle's public `recover_namespace` with the original namespace and store, a fresh authorized session and ordinary recovery roots set to `None`. Reopen the recovered binding and retry the original request. A reader cannot perform this repair. See [Permanent removal and cleanup](#permanent-removal-and-cleanup) for a local removal, [Recover an interrupted seal](#recover-an-interrupted-seal) for sealing and [Retain, inspect and excise](#retain-inspect-and-excise) for an explicit excision.
 
+### Retry an explicit first ingestion
+
+Keep the operation ID, entry ID, content address and any mirror digest together. A directory call also checks that the file has not moved while waiting for writer access. On a lost reply, retry the same request. A new approval returns `True`. An existing permission or a completed retry returns `False`, even after indexing consumes the permission. Check the actual indexing result separately. Approving a later edit requires a new ID and its exact digest.
+
+Biblios saves the request fingerprint before issuing permission. An interrupted attempt must still match its original entry, contents, revision and prior approval. The permission and final fingerprint commit together in the in-flight database. Only the permission authorizes conversion. A retained fingerprint prevents reuse of the key after consumption or removal. On `operation-conflict` inspect the entry and original request before authorizing any new work.
+
+Before conversion or adoption, indexing checks the permission against the entry, content and original request. On `grant-evidence-invalid` preserve the shelf and the caller's original approval. Ask the storage owner to check and restore consistent records before retrying. An in-flight database upgrade that reports `operation-invalid` with `recovery-required` needs the same treatment. Never edit a saved grant to reuse it.
+
+Upgrade all writers together. On the first writable use of the in-flight database, Biblios checks existing grants and saved indexing stages once to preserve earlier keys. This can take time proportional to the stored stages and calls no providers. An ambiguous earlier key refuses reuse. Earlier writers could discard all evidence after replacing a stage, removing an entry or returning a no-op. Loss of the in-flight database can also lose keys. In those cases a key alone cannot establish the original file. Verify the original identity independently before retrying.
+
 ## Live tables
 
 Use a table for records that change independently. Each table occupies one ordinary shelf path. Files, folders and tables share a sibling namespace. Different folders can contain the same leaf name. The shelf's entry limits count tables once each. Rows do not consume entries. Store fixed columns of text, integer or boolean values. The column name is its stable key. Set `nullable=True` to permit `None`. Supply every column on insert. Updates patch only the keys supplied.

@@ -108,6 +108,10 @@ Every command requires `--shelf DIRECTORY`. Namespace paths refer to entries ins
 
 `add`, `mkdir`, `update`, `rename`, `move`, `copy`, `remove`, `set-tags` and `grant` accept `--operation-id ID`. Save the ID and repeat the exact command to recover a lost reply. A keyed `set-tags` retry returns the original file's current entry after a move or later edit. It refuses a retired request or a conflict. Without the key, each call edits the file currently at the path.
 
+For `grant`, use one nonempty ID per approval. A reply of `true` means the command granted permission. A reply of `false` means it added no permission. This includes a retry after indexing has used the grant. A different file at the same path cannot use the saved ID. On `operation-conflict`, inspect the file before deciding whether to grant it permission with a new ID.
+
+Before retrying an approval made by an older writer, confirm the original file and content independently. The older writer may have discarded the evidence needed to detect a reused path. Keep the entire shelf and upgrade all writers together.
+
 If an interrupted tag write reports `namespace-storage-recovery-required`, preserve the directory. The storage owner must finish Castle's ordinary namespace recovery under exclusive ownership before you retry the command.
 
 After an interrupted `seal`, stop the original writer and run `verify-seal` on the original directory with local write access. See [Recover an interrupted seal](shelves_and_stacks.md#recover-an-interrupted-seal) before publishing or resuming edits.

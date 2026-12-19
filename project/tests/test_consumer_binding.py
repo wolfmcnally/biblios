@@ -324,6 +324,36 @@ def test_a_vouched_digest_adopts_only_exactly_those_bytes(tmp_path: Path) -> Non
         fixture.close()
 
 
+def test_grant_key_cannot_vouch_for_another_mirror_digest(tmp_path: Path) -> None:
+    from biblios.mirrors import digest
+
+    fixture, pipeline, calls, ids, mirrors, vouched = _rebuilt(tmp_path)
+    try:
+        entry = ids[0]
+        fixture.bound.derive(pipeline, ids[1], operation_id=identifier())
+        source = fixture.bound.resolve(entry).cas_id
+        key = identifier()
+
+        def approve(operation, value):
+            return fixture.bound.grant_first_ingestion(
+                entry, expected_cas_id=source, operation_id=operation, expected_mirror_sha256=value
+            )
+
+        assert approve(key, vouched[entry])
+        changed = mirrors[entry] + b"changed after approval"
+        fixture.bound._shelf.mirror_path(entry).write_bytes(changed)
+        with pytest.raises(ConsumerError, match="operation-conflict"):
+            approve(key, digest(changed))
+        withheld = fixture.bound.derive(pipeline, entry, operation_id=identifier())
+        assert withheld.outcome(entry).outcome == "isolated:mirror-user-owned"
+        assert approve(identifier(), digest(changed))
+        assert not approve(key, vouched[entry])
+        accepted = fixture.bound.derive(pipeline, entry, operation_id=identifier())
+        assert accepted.outcome(entry).outcome == "searchable" and not calls
+    finally:
+        fixture.close()
+
+
 def test_adoption_runs_the_callers_creation_admission_and_a_re_vouch_replaces_the_digest(
     tmp_path: Path,
 ) -> None:

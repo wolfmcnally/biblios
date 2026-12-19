@@ -22,6 +22,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import sqlite3
 import stat as stat_module
 from collections.abc import Iterator
@@ -334,6 +335,50 @@ _ENTRY_COLUMNS = (
 )
 
 
+def grant_request_id(operation_id: str) -> str:
+    """Keep arbitrary caller keys out of both stored names and Castle's UUID space."""
+    return "grant:" + hashlib.sha256(operation_id.encode()).hexdigest()
+
+
+def _index_grants(conn: sqlite3.Connection, root: Path) -> None:
+    """Pin surviving older approvals once, before a grant or a stage can disappear."""
+    from biblios.core import _parse_stage
+
+    if not conn.execute("INSERT OR IGNORE INTO meta VALUES ('grant-keys', '1')").rowcount:
+        return
+
+    def remember(operation, fingerprint):
+        if not isinstance(operation, str) or not operation:
+            raise ConsumerError("operation-invalid", stage="index", effect="recovery-required")
+        if not isinstance(fingerprint, str) or not re.fullmatch("[0-9a-f]{64}", fingerprint):
+            fingerprint = ""
+        # Earlier writers could use the key more than once. Refuse ambiguous reuse.
+        conn.execute(
+            "INSERT INTO curation_requests VALUES (?, ?) ON CONFLICT(request_id) "
+            "DO UPDATE SET request='' WHERE request<>excluded.request",
+            (grant_request_id(operation), fingerprint),
+        )
+
+    def stages(db, table, column):
+        for token, canonical in db.execute(
+            f"SELECT stage_sha256, {column} FROM {table} WHERE instr({column}, ?)",
+            (b'"explicit"',),
+        ):
+            creation = _parse_stage(canonical, token).creation
+            if creation is not None and creation.role == "explicit":
+                remember(creation.operation_id, creation.request_fingerprint)
+
+    for row in conn.execute(
+        "SELECT operation_id, request_fingerprint FROM grants WHERE role='explicit'"
+    ):
+        remember(*row)
+    stages(conn, "stages", "canonical")
+    if store := read_derived(root):
+        with closing(store):
+            stages(store.conn, "accepted_stages", "canonical")
+            stages(store.conn, "cancellations", "stage_canonical")
+
+
 def _connect(path: Path, schema: tuple[str, ...], *, read_only: bool) -> sqlite3.Connection:
     if read_only:
         if not path.is_file():
@@ -355,6 +400,8 @@ def _connect(path: Path, schema: tuple[str, ...], *, read_only: bool) -> sqlite3
         elif version[0] != str(SCHEMA_VERSION):
             conn.execute("ROLLBACK")
             raise ConsumerError("derived-store-unsupported", stage="index")
+        if schema is _VOLATILE_SCHEMA:
+            _index_grants(conn, path.parent)
         conn.execute("COMMIT")
     except BaseException:
         conn.close()

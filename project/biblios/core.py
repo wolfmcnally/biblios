@@ -46,6 +46,7 @@ from biblios.derived import (
     StatIdentity,
     VolatileStore,
     account,
+    grant_request_id,
     mark_accepted_ever,
     opened,
     transaction,
@@ -868,7 +869,8 @@ def grant_first_ingestion(
     this operation and the observed revision; a later
     :func:`bring_current` naming the entry materializes the mirror exactly as for any
     creation grant, and a caller's ``authorize_creation`` sees that provenance. Returns
-    False when an identical grant already exists (idempotent).
+    False for an existing grant or an exact replay, even after consumption.
+    A new approval, including a changed mirror digest, needs a fresh operation ID.
 
     With ``expected_mirror_sha256`` the grant instead adopts the file already at the
     mirror path, for rebuilding a lost derived store: it is granted only when that
@@ -876,22 +878,65 @@ def grant_first_ingestion(
     ``mirror-user-owned``, an absent file ``mirror-missing``), and the next
     :func:`bring_current` naming the entry indexes those bytes as they are, converting
     nothing and writing nothing at the path."""
+    return _grant_first_ingestion(
+        bound,
+        entry_id,
+        expected_cas_id=expected_cas_id,
+        operation_id=operation_id,
+        expected_mirror_sha256=expected_mirror_sha256,
+    )
+
+
+def _grant_fingerprint(entry: Entry, operation_id: str, mirror_sha256: str | None) -> str:
+    identity = ["explicit", entry.entry_id, entry.cas_id, operation_id]
+    if mirror_sha256 is not None:
+        identity.append(mirror_sha256)
+    return hashlib.sha256(canonical_bytes(identity)).hexdigest()
+
+
+def _grant_first_ingestion(
+    bound: BoundShelf,
+    entry_id: str,
+    *,
+    expected_cas_id: str,
+    operation_id: str,
+    expected_mirror_sha256: str | None = None,
+    expected_path: str | None = None,
+) -> bool:
     if not isinstance(operation_id, str) or not operation_id:
         raise ConsumerError("operation-invalid", stage="index")
-    with bound._writer("biblios grant-first-ingestion"):
+    with bound._writer("biblios grant-first-ingestion"), bound._shelf._mutex:
+        bound._admit(write=True)
         with opened(bound.binding.palace_root, read_only=False) as (derived, volatile):
             assert volatile is not None
             if not derived.counter("legacy-import"):
                 raise ConsumerError("import-pending", stage="index")
             shelf = bound._shelf
             castle = _Castle(bound)
-            with shelf._mutex:
-                revision = castle.observe_revision()
-                entry = castle.read_entries([entry_id]).get(entry_id)
+            revision = castle.observe_revision()
+            entry = castle.read_entries([entry_id]).get(entry_id)
             if entry is None:
                 raise ConsumerError("entry-not-live", stage="index")
+            if expected_path is not None and entry.path != expected_path:
+                raise ConsumerError("operation-conflict", stage="index")
             if entry.cas_id != expected_cas_id:
                 raise ConsumerError("cas-changed", stage="index")
+            fingerprint = _grant_fingerprint(entry, operation_id, expected_mirror_sha256)
+            key = grant_request_id(operation_id)
+            prior = volatile.stored_request(key)
+            if prior == fingerprint:
+                return False
+            row = volatile.conn.execute(
+                "SELECT role, request_fingerprint, state, kind, intended_mirror_sha256 "
+                "FROM grants WHERE entry_id=? AND cas_id=?",
+                (entry_id, entry.cas_id),
+            ).fetchone()
+            # Until commit, a retry also needs the same predecessor and earlier vouch.
+            pending = hashlib.sha256(
+                canonical_bytes([fingerprint, revision, row[1] if row else None])
+            ).hexdigest()
+            if prior is not None and prior != pending:
+                raise ConsumerError("operation-conflict", stage="index")
             record = derived.record(entry_id)
             if record is not None and (record.converted or record.state == "accepted"):
                 raise ConsumerError("converted-before", stage="index")
@@ -912,25 +957,24 @@ def grant_first_ingestion(
                 kind = "adopt-existing"
             elif path.exists() or path.is_symlink():
                 raise ConsumerError("mirror-user-owned", stage="index")
-            identity = ["explicit", entry_id, entry.cas_id, operation_id]
-            if expected_mirror_sha256 is not None:
-                identity.append(expected_mirror_sha256)
-            fingerprint = hashlib.sha256(canonical_bytes(identity)).hexdigest()
-            row = volatile.conn.execute(
-                "SELECT role, request_fingerprint, state, kind, intended_mirror_sha256 "
-                "FROM grants WHERE entry_id=? AND cas_id=?",
-                (entry_id, entry.cas_id),
-            ).fetchone()
             if row is not None and row[2] == "granted":
                 same = (row[3], row[4]) == (kind, expected_mirror_sha256)
                 if row[0] != "explicit" or same or expected_mirror_sha256 is None:
+                    volatile.record_request(key, fingerprint)
                     return False  # this grant, or a creation grant for the same content
                 # An explicit grant re-vouched for the bytes now at the path (the user
                 # edited the mirror after the first vouch): the new digest replaces the
                 # old one, so a stale vouch can never leave the entry unindexable.
             elif row is not None:
                 raise ConsumerError("grant-consumed", stage="index")
+            volatile.record_request(key, pending)
             with transaction(volatile.conn):
+                # Only the grant row authorizes ingestion. Its key survives consumption.
+                if not volatile.conn.execute(
+                    "UPDATE curation_requests SET request=? WHERE request_id=? AND request=?",
+                    (fingerprint, key, pending),
+                ).rowcount:
+                    raise ConsumerError("operation-conflict", stage="index")
                 volatile.conn.execute(
                     "INSERT INTO grants VALUES (?, ?, 'explicit', ?, ?, "
                     "?, ?, 'granted', ?) ON CONFLICT (entry_id, cas_id) DO UPDATE SET "
@@ -3126,6 +3170,21 @@ class _Run:
             ).fetchone()
 
         if grant := granted():
+            if grant[0] == "explicit":
+                _, operation, kind, saved, _, _, intended = grant
+                # A materializing first conversion records its output here. Only
+                # adoption uses the mirror digest as part of the caller's request.
+                mirror = intended if kind == "adopt-existing" else None
+                if (
+                    not isinstance(operation, str)
+                    or not operation
+                    or kind not in ("first-ingestion", "adopt-existing")
+                    or (kind == "adopt-existing" and not isinstance(mirror, str))
+                    or saved != _grant_fingerprint(entry, operation, mirror)
+                ):
+                    raise ConsumerError(
+                        "grant-evidence-invalid", stage="index", effect="recovery-required"
+                    )
             return grant
         pending = self.volatile.conn.execute(
             "SELECT operation_id FROM creation_intents "

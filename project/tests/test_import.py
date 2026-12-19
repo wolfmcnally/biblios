@@ -152,6 +152,162 @@ def test_first_ingestion_is_explicit_and_only_for_an_entry_never_converted(legac
     assert hits[0].entry_id == ids["fresh"]
 
 
+def _grant_candidates(tmp_path, names=("first.txt", "other.txt")):
+    shelf, settings = make_shelf(tmp_path)
+    with shelf:
+        ids = [shelf.add(name, name.encode()).entry_id for name in names]
+        shelf.reconcile(settings, embedder=HashEmbedder())
+        _legacy(shelf, ids, never_converted=set(ids))
+        shelf.reconcile(settings, embedder=HashEmbedder())
+    return shelf.root, settings, ids
+
+
+def test_grant_retry_cannot_approve_a_reused_path(tmp_path: Path, capsys):
+    from biblios import cli, open_shelf
+
+    for state in ("active", "consumed", "deleted", "already-granted"):
+        root, settings, (original, other) = _grant_candidates(tmp_path / state)
+        if state == "already-granted":
+            with open_shelf(root) as shelf:
+                assert shelf.grant_first_ingestion("first.txt", operation_id="separate")
+        command = ["grant", "--shelf", str(root), "first.txt", "--operation-id", "vouch"]
+        assert cli.main(command) == 0
+        expected = "false" if state == "already-granted" else "true"
+        assert capsys.readouterr().out.strip() == expected
+        with open_shelf(root) as writer:
+            if state in ("consumed", "deleted"):
+                writer.reconcile(settings, embedder=HashEmbedder(), entry_ids=[original])
+                assert writer.mirror_path(original).is_file()
+            assert not writer.grant_first_ingestion("first.txt", operation_id="vouch")
+            if state == "deleted":
+                writer.remove("first.txt")
+            else:
+                writer.rename("first.txt", "moved.txt")
+            writer.rename("other.txt", "first.txt")
+            revision = writer.revision
+        assert cli.main(command) == 1, f"grant key followed the reused path when {state}"
+        assert "operation-conflict" in capsys.readouterr().err
+        with open_shelf(root) as fresh:
+            result = fresh.reconcile(settings, embedder=HashEmbedder(), entry_ids=[other])
+            assert result.outcome(other).code == "legacy-unmatched"
+            assert not fresh.mirror_path(other).exists() and fresh.revision == revision
+            assert fresh.grant_first_ingestion("first.txt", operation_id="new-approval")
+
+
+def test_interrupted_grant_rolls_back_permission_and_remembers_the_entry(tmp_path, monkeypatch):
+    from contextlib import contextmanager
+
+    from biblios import core, open_shelf
+
+    root, settings, (first, other) = _grant_candidates(tmp_path)
+    with open_shelf(root) as shelf:
+        revision = shelf.revision
+        original = core.transaction
+
+        @contextmanager
+        def abort(db):
+            with original(db):
+                yield db
+                raise OSError("grant commit failed")
+
+        with monkeypatch.context() as fault:
+            fault.setattr(core, "transaction", abort)
+            with pytest.raises(OSError, match="grant commit failed"):
+                shelf.grant_first_ingestion("first.txt", operation_id="approval")
+    with open_shelf(root) as owner:
+        check = owner.reconcile(settings, embedder=HashEmbedder(), entry_ids=[first])
+        assert check.outcome(first).code == "legacy-unmatched" and owner.revision == revision
+        assert not owner.mirror_path(first).exists()
+        owner.rename("first.txt", "moved.txt")
+        owner.rename("other.txt", "first.txt")
+        with pytest.raises(ConsumerError, match="operation-conflict"):
+            owner.grant_first_ingestion("first.txt", operation_id="approval")
+        assert not owner.mirror_path(other).exists()
+        assert owner.grant_first_ingestion("first.txt", operation_id="another-approval")
+
+
+def test_waiting_grant_rechecks_the_original_path(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from biblios import consumer, open_shelf
+
+    root, settings, ids = _grant_candidates(tmp_path)
+    waiting, resume = Event(), Event()
+    acquire = consumer.writer_lock
+
+    def pause(*args, **kwargs):
+        if kwargs["operation"] == "biblios grant-first-ingestion":
+            waiting.set()
+            assert resume.wait(15)
+        return acquire(*args, **kwargs)
+
+    with open_shelf(root) as shelf, ThreadPoolExecutor(max_workers=1) as pool:
+        monkeypatch.setattr(consumer, "writer_lock", pause)
+        future = pool.submit(shelf.grant_first_ingestion, "first.txt", operation_id="approval")
+        try:
+            assert waiting.wait(15)
+            shelf.rename("first.txt", "moved.txt")
+            shelf.rename("other.txt", "first.txt")
+            report = shelf.reconcile(settings, embedder=HashEmbedder(), entry_ids=ids)
+            assert report.outcome(ids[0]).code == "legacy-unmatched"
+        finally:
+            resume.set()
+        with pytest.raises(ConsumerError, match="operation-conflict"):
+            future.result(timeout=15)
+        check = shelf.reconcile(settings, embedder=HashEmbedder(), entry_ids=ids)
+        assert all(check.outcome(entry).code == "legacy-unmatched" for entry in ids)
+
+
+def test_upgrade_remembers_live_and_consumed_approvals_before_removal(tmp_path):
+    import sqlite3
+    from contextlib import closing
+
+    from biblios import open_shelf
+
+    names = ("live.txt", "used.txt", "other.txt")
+    root, settings, ids = _grant_candidates(tmp_path, names)
+    with open_shelf(root) as shelf:
+        assert shelf.grant_first_ingestion("live.txt", operation_id="live")
+        assert shelf.grant_first_ingestion("used.txt", operation_id="used")
+        shelf.reconcile(settings, embedder=HashEmbedder(), entry_ids=[ids[1]])
+        assert shelf.mirror_path(ids[1]).is_file()
+    # A released writer kept just the active permission and the accepted stage.
+    with closing(sqlite3.connect(shelf.palace_store / VOLATILE_NAME)) as db, db:
+        db.execute("DELETE FROM meta WHERE key='grant-keys'")
+        db.execute("DELETE FROM curation_requests WHERE request_id LIKE 'grant:%'")
+    with open_shelf(root) as upgraded:
+        upgraded.remove("used.txt")
+        for key in ("live", "used"):
+            with pytest.raises(ConsumerError, match="operation-conflict"):
+                upgraded.grant_first_ingestion("other.txt", operation_id=key)
+        check = upgraded.reconcile(settings, embedder=HashEmbedder(), entry_ids=[ids[0], ids[2]])
+        assert check.outcome(ids[0]).outcome == "searchable"
+        assert check.outcome(ids[2]).code == "legacy-unmatched"
+
+
+def test_indexing_checks_the_approved_entry_before_first_conversion(tmp_path):
+    import sqlite3
+    from contextlib import closing
+
+    from biblios import open_shelf
+
+    root, settings, (first, other) = _grant_candidates(tmp_path)
+    with open_shelf(root) as shelf:
+        assert shelf.grant_first_ingestion("first.txt", operation_id="approval")
+        replacement = shelf.stat("other.txt")
+    with closing(sqlite3.connect(shelf.palace_store / VOLATILE_NAME)) as db, db:
+        db.execute(
+            "UPDATE grants SET entry_id=?, cas_id=? WHERE entry_id=?",
+            (other, replacement.cas_id, first),
+        )
+    with open_shelf(root) as owner:
+        embedder = HashEmbedder()
+        result = owner.reconcile(settings, embedder=embedder, entry_ids=[other])
+        assert not owner.mirror_path(other).exists(), "converted a substituted approval"
+        assert not embedder.calls and result.outcome(other).code == "grant-evidence-invalid"
+
+
 def test_a_file_at_the_path_is_never_granted_a_first_mirror(legacy):
     shelf, settings, ids = legacy
     shelf.reconcile(settings, embedder=HashEmbedder())

@@ -985,15 +985,20 @@ class Shelf(TableAccess):
         """The explicit first-ingestion grant for the never-converted entry at ``path``,
         bound to its current content; the next :meth:`reconcile` naming it converts it.
         See :func:`biblios.grant_first_ingestion`."""
-        import uuid
-
         from biblios.consumer import BoundShelf
+        from biblios.core import _grant_first_ingestion
 
-        entry = self.stat(path)
-        return BoundShelf(self.local_binding(), self).grant_first_ingestion(
+        with self._mutex:
+            self._refuse_if_sealed()
+            entry = self.stat(path)
+            bound = BoundShelf(self.local_binding(), self)
+        # Wait outside the shelf mutex. Recheck both identity and path on admission.
+        return _grant_first_ingestion(
+            bound,
             entry.entry_id,
             expected_cas_id=entry.cas_id,
-            operation_id=operation_id or str(uuid.uuid4()),
+            expected_path=entry.path,
+            operation_id=_uuid() if operation_id is None else operation_id,
         )
 
     def reconcile(

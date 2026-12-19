@@ -237,6 +237,16 @@
       "with": "    palace = load_palace_settings(paths[:1], root=root)\n"
     }
   },
+  "pytest:project/tests/test_consumer_binding.py::test_grant_key_cannot_vouch_for_another_mirror_digest": {
+    "command": "./bin/test -n 0 'project/tests/test_consumer_binding.py::test_grant_key_cannot_vouch_for_another_mirror_digest' -q --tb=short",
+    "defect": "Exclude the mirror digest from an explicit approval fingerprint.",
+    "expect": "DID NOT RAISE",
+    "plant": {
+      "path": "project/biblios/core.py",
+      "replace": "    if mirror_sha256 is not None:\n        identity.append(mirror_sha256)",
+      "with": "    if False:\n        identity.append(mirror_sha256)"
+    }
+  },
   "pytest:project/tests/test_consumer_curation.py::test_real_import_interruption_recovers_complete_original_request[content]": {
     "command": "./bin/test -n 0 'project/tests/test_consumer_curation.py::test_real_import_interruption_recovers_complete_original_request[content]' -q --tb=short",
     "defect": "Require a locally stored fingerprint even when Castle has validated the original replay.",
@@ -475,6 +485,56 @@
       "path": "project/biblios/core.py",
       "replace": "            return None  # A genuinely removed nominee is an ordinary miss.",
       "with": "            raise ConsumerError(\"donor-view-changed\", stage=\"index\")"
+    }
+  },
+  "pytest:project/tests/test_import.py::test_grant_retry_cannot_approve_a_reused_path": {
+    "command": "./bin/test -n 0 'project/tests/test_import.py::test_grant_retry_cannot_approve_a_reused_path' -q --tb=short",
+    "defect": "Forget the request key when a separate permission already exists.",
+    "expect": "grant key followed the reused path when already-granted",
+    "plant": {
+      "path": "project/biblios/core.py",
+      "replace": "                    volatile.record_request(key, fingerprint)\n                    return False  # this grant, or a creation grant for the same content",
+      "with": "                    return False  # this grant, or a creation grant for the same content"
+    }
+  },
+  "pytest:project/tests/test_import.py::test_indexing_checks_the_approved_entry_before_first_conversion": {
+    "command": "./bin/test -n 0 'project/tests/test_import.py::test_indexing_checks_the_approved_entry_before_first_conversion' -q --tb=short",
+    "defect": "Skip comparing the grant fingerprint with the entry selected for conversion.",
+    "expect": "converted a substituted approval",
+    "plant": {
+      "path": "project/biblios/core.py",
+      "replace": "                    or saved != _grant_fingerprint(entry, operation, mirror)",
+      "with": "                    or False"
+    }
+  },
+  "pytest:project/tests/test_import.py::test_interrupted_grant_rolls_back_permission_and_remembers_the_entry": {
+    "command": "./bin/test -n 0 'project/tests/test_import.py::test_interrupted_grant_rolls_back_permission_and_remembers_the_entry' -q --tb=short",
+    "defect": "Save the request inside the permission transaction so a rollback loses the identity.",
+    "expect": "DID NOT RAISE",
+    "plant": {
+      "path": "project/biblios/core.py",
+      "replace": "            volatile.record_request(key, pending)\n            with transaction(volatile.conn):",
+      "with": "            with transaction(volatile.conn):\n                volatile.conn.execute(\n                    \"INSERT OR IGNORE INTO curation_requests VALUES (?, ?)\", (key, pending)\n                )"
+    }
+  },
+  "pytest:project/tests/test_import.py::test_upgrade_remembers_live_and_consumed_approvals_before_removal": {
+    "command": "./bin/test -n 0 'project/tests/test_import.py::test_upgrade_remembers_live_and_consumed_approvals_before_removal' -q --tb=short",
+    "defect": "Skip import of explicit first-ingestion keys from the accepted stages.",
+    "expect": "DID NOT RAISE",
+    "plant": {
+      "path": "project/biblios/derived.py",
+      "replace": "            stages(store.conn, \"accepted_stages\", \"canonical\")",
+      "with": "            pass"
+    }
+  },
+  "pytest:project/tests/test_import.py::test_waiting_grant_rechecks_the_original_path": {
+    "command": "./bin/test -n 0 'project/tests/test_import.py::test_waiting_grant_rechecks_the_original_path' -q --tb=short",
+    "defect": "Skip the check that the original path still names the entry on writer admission.",
+    "expect": "DID NOT RAISE",
+    "plant": {
+      "path": "project/biblios/core.py",
+      "replace": "            if expected_path is not None and entry.path != expected_path:",
+      "with": "            if False:"
     }
   },
   "pytest:project/tests/test_lifecycle.py::test_a_fresh_owner_resolves_the_one_seal_snapshot": {
