@@ -15,7 +15,7 @@ from palace.index.embedder_config import embedder_config_path
 from palace.index.pacing import check_scope
 from palace.rerank import Reranker, RerankStatus
 
-from biblios.binding import local_backend
+from biblios.binding import local_backend, search_store
 from biblios.control import CallControl, ConsumerError, controlled
 from biblios.entries import Entry
 from biblios.errors import BibliosError, UndeclaredEmbedderError
@@ -174,7 +174,7 @@ def search(
     # snapshot, which the serving check compares with the entry's accepted manifest.
     prepared = palace_search.prepare_search(
         query=query,
-        store=store,
+        store=search_store(store),
         limit=limit,
         rerank_in=max(limit, 20),
         rerank_enabled=rerank,

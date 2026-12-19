@@ -7,6 +7,7 @@ This interface does not sandbox supplied Python providers.
 from __future__ import annotations
 
 import json
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
@@ -119,6 +120,17 @@ def local_backend(palace_root: Path) -> None:
         raise ConsumerError("backend-invalid", stage="binding") from error
     if selected.backend != BACKEND_SQLITE_VEC:
         raise ConsumerError("backend-not-admitted", stage="binding")
+
+
+def search_store(palace_root: Path) -> Path:
+    """Palace 1.0.1 builds an unquoted SQLite URI for search and vector warm.
+    Multi-store and cache reads resolve the root first. Refuse either spelling
+    if SQLite would truncate or decode it, before entering the provider.
+    """
+    for path in (palace_root, palace_root.resolve()):
+        if re.search(r"[?#]|%[0-9a-fA-F]{2}", str(path)):
+            raise ConsumerError("index-path-unsupported", stage="search")
+    return palace_root
 
 
 def validate_disposition(palace_root: Path, epoch: str) -> None:

@@ -42,6 +42,7 @@ from biblios.control import (
     CallControl,
     ConsumerError,
     durable_writes,
+    read_database,
     save_checkpoint,
     sync_directory,
     write_database,
@@ -308,7 +309,7 @@ def _refuse_selected_stages(binding: ShelfBinding, selected, contents, *, effect
     if not (selected or contents) or not volatile.is_file():
         return
     entries, sources = set(selected), set(contents)
-    with closing(sqlite3.connect(volatile)) as conn:
+    with closing(read_database(volatile)) as conn:
         for entry_id, canonical in conn.execute("SELECT entry_id, canonical FROM stages"):
             source = json.loads(bytes(canonical))["entry"]["source_cas_id"]
             if entry_id in entries or source in sources:
@@ -322,7 +323,7 @@ def _refuse_obsolete_stages(binding: ShelfBinding, pairs) -> None:
     volatile = binding.palace_root / VOLATILE_NAME
     if not pairs or not volatile.is_file():
         return
-    with closing(sqlite3.connect(volatile)) as conn:
+    with closing(read_database(volatile)) as conn:
         for entry_id, canonical in conn.execute("SELECT entry_id,canonical FROM stages"):
             source = json.loads(bytes(canonical))["entry"]["source_cas_id"]
             if source in pairs.get(entry_id, ()):
@@ -407,7 +408,7 @@ def _residue(binding: ShelfBinding, selected, contents) -> tuple[tuple[str, int]
 
     derived = binding.palace_root / DERIVED_NAME
     if derived.is_file():
-        with closing(sqlite3.connect(f"file:{derived}?mode=ro", uri=True)) as conn:
+        with closing(read_database(derived)) as conn:
             for table in (
                 "entries",
                 "accepted_stages",
@@ -450,7 +451,7 @@ def _residue(binding: ShelfBinding, selected, contents) -> tuple[tuple[str, int]
         found["mirror.source-renderings"] = renderings
     volatile = binding.palace_root / VOLATILE_NAME
     if volatile.is_file():
-        with closing(sqlite3.connect(f"file:{volatile}?mode=ro", uri=True)) as conn:
+        with closing(read_database(volatile)) as conn:
             for table in (
                 "grants",
                 "dirty",
@@ -462,10 +463,10 @@ def _residue(binding: ShelfBinding, selected, contents) -> tuple[tuple[str, int]
                 found["volatile." + table] = count(conn, table, "entry_id", selected)
     database = binding.palace_root / "index" / "chunks.sqlite"
     if database.is_file() and selected:
-        with closing(sqlite3.connect(f"file:{database}?mode=ro", uri=True)) as conn:
+        with closing(read_database(database)) as conn:
             found["palace.files"] = count(conn, "files", "path", [e + ".md" for e in selected])
     if database.is_file() and by_source:
-        with closing(sqlite3.connect(f"file:{database}?mode=ro", uri=True)) as conn:
+        with closing(read_database(database)) as conn:
             found["palace.files.source"] = count(
                 conn, "files", "path", [row[0] + ".md" for row in by_source]
             )
@@ -940,7 +941,7 @@ def _content_entries(binding: ShelfBinding, contents, selected) -> list[str]:
     if not contents or not (binding.palace_root / DERIVED_NAME).is_file():
         return []
     marks = ",".join("?" * len(contents))
-    with closing(sqlite3.connect(binding.palace_root / DERIVED_NAME)) as conn:
+    with closing(read_database(binding.palace_root / DERIVED_NAME)) as conn:
         found = {
             row[0]
             for row in conn.execute(

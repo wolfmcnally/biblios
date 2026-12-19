@@ -11,6 +11,34 @@ from biblios.testing import HashEmbedder, OverlapReranker
 from tests.support import GUIDE, NOTES, TIDE, legacy_remove, make_shelf
 
 
+def test_readers_cannot_redirect_a_database_to_a_sibling(tmp_path: Path) -> None:
+    """A literal # can truncate an SQLite URI and discard its read-only option."""
+    from biblios import BoundShelf, ConsumerError, VectorAcceleration, open_shelf, open_stack
+
+    root = tmp_path / "research#files"
+    shelf, settings = make_shelf(root)
+    embedder = HashEmbedder()
+    with shelf:
+        owner = BoundShelf(shelf.local_binding(), shelf)
+        entry = shelf.add("notes.txt", TIDE.encode()).entry_id
+        result = shelf.reconcile(settings, embedder=embedder)
+        assert result.outcome(entry).outcome == "searchable"
+        assert list(tmp_path.iterdir()) == [root], "index admission created a sibling"
+        owner.enable_vector_feed()
+        assert owner.checkpoint().searchable == 1
+        assert owner.download(entry) == TIDE.encode()
+        for target in (owner, open_stack([shelf])):
+            with pytest.raises(ConsumerError, match="index-path-unsupported"):
+                target.search("tide", embedder=embedder, reranker=OverlapReranker())
+        cache = VectorAcceleration(budget_bytes=2**24, on_unavailable="fallback")
+        with pytest.raises(ConsumerError, match="index-path-unsupported"):
+            cache.warm(owner)
+    with open_shelf(shelf.root) as fresh:
+        fresh.remove("notes.txt", operation_id="delete-note")
+        assert not list(fresh.files())
+    assert list(tmp_path.iterdir()) == [root], "reader or cleanup created a sibling"
+
+
 def test_hits_carry_the_citation_and_read_follows_it_to_a_page(tmp_path: Path) -> None:
     """Failure mode: a hit names a mirror path instead of the entry, read cannot select a
     page, or a dead entry's chunk is returned."""

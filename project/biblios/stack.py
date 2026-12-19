@@ -23,7 +23,7 @@ from palace.index.embedder import Embedder
 from palace.index.embedder_config import embedder_config_path, identity_for, load_embedder_config
 from palace.rerank import Reranker, RerankStatus
 
-from biblios.binding import local_backend
+from biblios.binding import local_backend, search_store
 from biblios.control import CallControl
 from biblios.entries import Entry
 from biblios.errors import BibliosError, MixedIdentityError, UndeclaredEmbedderError
@@ -149,7 +149,7 @@ class Stack:
         # takes an opt-in vector cache.
         prepared = multistore.prepare_store_search(
             query=query,
-            stores=[shelf.palace_store for shelf in built],
+            stores=[search_store(shelf.palace_store) for shelf in built],
             limit=limit,
             rerank_in=max(limit, 20),
             rerank_enabled=rerank,

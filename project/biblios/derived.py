@@ -32,7 +32,7 @@ from pathlib import Path
 
 from castle.namespace import MutationResult, canonical_bytes
 
-from biblios.control import ConsumerError, sync_directory, write_database
+from biblios.control import ConsumerError, read_database, sync_directory, write_database
 
 SCHEMA_VERSION = 1
 DERIVED_NAME = "biblios.sqlite"
@@ -389,8 +389,7 @@ def _connect(path: Path, schema: tuple[str, ...], *, read_only: bool) -> sqlite3
     if read_only:
         if not path.is_file():
             raise ConsumerError("derived-store-missing", stage="read")
-        conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, isolation_level=None)
-        return conn
+        return read_database(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     conn = write_database(path)
     try:

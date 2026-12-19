@@ -24,6 +24,7 @@ from palace.index.schema import read_identity
 from biblios.control import (
     ConsumerError,
     journal_files,
+    read_database,
     save_checkpoint,
     sync_directory,
     write_database,
@@ -132,11 +133,8 @@ def read_only_index(db: Path) -> Iterator[sqlite3.Connection]:
     ago can still block the seal's switch out of WAL (observed 2026-11-08 as "database is
     locked" at that switch). Every read of the index closes its connection here, explicitly.
     """
-    connection = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
-    try:
+    with closing(read_database(db)) as connection:
         yield connection
-    finally:
-        connection.close()
 
 
 def recorded_identity_incomplete(db: Path) -> bool:
@@ -240,7 +238,8 @@ def prepare_readable(shelf: Shelf) -> IndexStatus:
 
     Readers never change journal modes or repair this checkpoint. The caller holds
     Palace writer admission, and no other connection to the accepted store is open.
-    An unresolved stage never blocks it: each entry's accepted predecessor is served.
+    Membership must match accepted state. A committed index change can block
+    the checkpoint until its corresponding stage is resolved.
     """
     shelf._refuse_if_sealed()
     status, expected, withheld = diagnose(shelf)

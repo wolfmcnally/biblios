@@ -27,7 +27,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
-from biblios.control import ConsumerError, ShelfView
+from biblios.control import ConsumerError, ShelfView, read_database
 
 if TYPE_CHECKING:
     from palace.vector_cache import VectorCache, VectorCacheOutcome
@@ -290,7 +290,7 @@ def stored_vectors(shelf_id: str, database: Path) -> StoredVectors:
     from palace.index._errors import IndexError as PalaceIndexError
     from palace.index.vector_feed import read_vector_feed_state
 
-    with closing(sqlite3.connect(f"{database.resolve().as_uri()}?mode=ro", uri=True)) as conn:
+    with closing(read_database(database.resolve())) as conn:
         conn.execute("BEGIN")
         try:
             state = read_vector_feed_state(conn)

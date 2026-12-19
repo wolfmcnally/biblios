@@ -229,6 +229,11 @@ def durable_writes(conn: sqlite3.Connection) -> None:
         raise ConsumerError("durability-unavailable", stage="binding", effect="recovery-required")
 
 
+def read_database(path: Path) -> sqlite3.Connection:
+    """Quote the entire filename so SQLite cannot read or create a different file."""
+    return sqlite3.connect(path.absolute().as_uri() + "?mode=ro", uri=True, isolation_level=None)
+
+
 def write_database(path: Path, *, timeout: float = 5.0) -> sqlite3.Connection:
     """Set and check write durability before even the first journal change."""
     connection = sqlite3.connect(path, timeout=timeout, isolation_level=None)

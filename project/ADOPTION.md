@@ -24,6 +24,8 @@ A bound lifetime checks actual roots, handle access, manifest, namespace and act
 
 `close()` is idempotent and closes only owned resources. `active_work` counts supplied callbacks still in flight; closing during provider work refuses with `work-active`. Wait for the original call to finish and for the count to reach zero before unmounting. Biblios does not close caller-owned embedding or reranking providers.
 
+For indexed search and vector cache warming, use a storage path that contains no `#`, `?` or percent sign followed by two hexadecimal digits. This applies to the Palace directory and its ancestors, including the resolved path. Palace 1.0.1 interprets those characters as part of a database URL. Biblios reports `index-path-unsupported` before search or cache loading could open the wrong file. Spaces, Unicode and a literal percent sign without two hexadecimal digits work. This restriction concerns the storage directory. It does not apply to a document name on the shelf. Direct reads, reconciliation, checkpoints and removal use the literal database filenames.
+
 ## Curate and retry
 
 A `CurationRequest` contains the caller's UUIDv4 operation ID, expected namespace revision and one typed action. Keep the complete original request until its outcome is known. Actions cover file/directory creation, replacement, metadata updates, relocation, permanent deletion, snapshots, creation-only folder import and no-content subtree duplication. Imports can reserve parent and child IDs together, including empty directories. They are not arbitrary mixed create/replace/move/delete batches.

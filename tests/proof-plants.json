@@ -1343,6 +1343,16 @@
       "with": "            if verified != \"not-live\":\n                self._withhold(entry_id, verified)"
     }
   },
+  "pytest:project/tests/test_search.py::test_readers_cannot_redirect_a_database_to_a_sibling": {
+    "command": "./bin/test -n 0 'project/tests/test_search.py::test_readers_cannot_redirect_a_database_to_a_sibling' -q --tb=short",
+    "defect": "Interpolate a literal filename into the SQLite URI as the earlier reader did.",
+    "expect": "index admission created a sibling",
+    "plant": {
+      "path": "project/biblios/control.py",
+      "replace": "    return sqlite3.connect(path.absolute().as_uri() + \"?mode=ro\", uri=True, isolation_level=None)",
+      "with": "    return sqlite3.connect(f\"file:{path}?mode=ro\", uri=True, isolation_level=None)"
+    }
+  },
   "pytest:project/tests/test_shelf.py::test_init_recovery_requires_the_exact_unpublished_stores": {
     "command": "./bin/test -n 0 'project/tests/test_shelf.py::test_init_recovery_requires_the_exact_unpublished_stores' -q --tb=short",
     "defect": "Reclaim components by top-level name without verifying the moved inventory.",

@@ -22,7 +22,7 @@ from palace.index.embedder import Embedder
 from palace.rerank import Reranker
 from palace.writer_lock import WriterLockTimeout, writer_lock
 
-from biblios.binding import ShelfBinding, validate_handle
+from biblios.binding import ShelfBinding, search_store, validate_handle
 from biblios.cleanup import CleanupStatus, locked
 from biblios.config import Settings
 from biblios.control import (
@@ -650,7 +650,7 @@ class BoundShelf(TableAccess):
             try:
                 views = {self._shelf.palace_store: self.view}
                 with acceleration._admitting(views) as cache:
-                    resident = cache.warm(self._shelf.palace_store)
+                    resident = cache.warm(search_store(self._shelf.palace_store))
                 with self._shelf._mutex:
                     self._admit()
                 return resident
