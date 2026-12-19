@@ -1256,6 +1256,70 @@ def test_delete_waits_for_the_compacted_index_directory(tmp_path, monkeypatch):
         )
 
 
+@pytest.mark.parametrize("binding", ["directory", "borrowed"])
+def test_interrupted_first_removal_commit_restores_admission(tmp_path, monkeypatch, binding):
+    """A failed first write can leave Castle requesting recovery without an excision."""
+    import sqlite3
+
+    from castle import namespace_store
+    from castle.namespace_environment import LocalSession
+
+    from biblios import BoundShelf
+
+    fixture = consumer_fixture(tmp_path)
+    try:
+        bound = fixture.bound if binding == "borrowed" else fixture.reopen()
+        root = bound.binding.root
+        entry = bound.curate(fixture.request()).mutation.affected_entry_ids[0]
+        revision = bound.view.revision
+        manifest = (root / "shelf.json").read_bytes()
+        key = identifier()
+        if binding == "borrowed":
+            request = bound.preview_excision(
+                history.ExcisionRequest(
+                    key, revision, history.ExcisionSelection(entry_ids=(entry,)), (), root / "next"
+                )
+            ).request
+            action = bound.excise
+        else:
+            request = CurationRequest(key, revision, DeleteEntry(entry))
+            action = bound.curate
+
+        handle = bound._shelf._handle
+        commit = namespace_store._commit
+        failed = False
+
+        def interrupt(db):
+            nonlocal failed
+            if not failed and db is handle.db and handle.operation_id == key:
+                failed = True
+                raise sqlite3.OperationalError("first removal commit failed")
+            commit(db)
+
+        with monkeypatch.context() as fault, pytest.raises(ConsumerError) as interrupted:
+            fault.setattr(namespace_store, "_commit", interrupt)
+            action(request)
+        assert failed and interrupted.value.effect == "recovery-required"
+    finally:
+        fixture.close()
+
+    if binding == "borrowed":
+        session = LocalSession(root / "namespace", root / "castle", root / "namespace.lock")
+        with pytest.raises(ConsumerError, match="excision-not-submitted") as rejected:
+            history.recover_excision(fixture.binding, session, request)
+        assert rejected.value.effect == "none"
+    with open_shelf(root) as owner:
+        fresh = BoundShelf(owner.local_binding(), owner)
+        assert (root / "shelf.json").read_bytes() == manifest
+        assert not (root / "cleanup.sqlite").exists()
+        assert fresh.view.revision == revision and fresh.download(entry) == b"fixture body"
+        assert fresh.operation(key).state == "unknown"
+        retry = fresh.excise if binding == "borrowed" else fresh.curate
+        result = retry(request)
+        assert result.mutation.operation_id == key
+        assert result.mutation.revision_after == revision + 1
+
+
 def test_first_delete_rejection_preserves_format_and_request(tmp_path, monkeypatch):
     from castle.namespace import NamespaceError
 

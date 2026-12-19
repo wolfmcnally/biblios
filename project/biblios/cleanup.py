@@ -26,9 +26,11 @@ from typing import TYPE_CHECKING, BinaryIO
 
 from castle import tables as source
 from castle.namespace import (
+    AuthorizedSession,
     MutationRequest,
     MutationResult,
     NamespaceError,
+    NamespaceHandle,
     canonical_bytes,
     namespace_operation,
     open_namespace,
@@ -1367,6 +1369,33 @@ def restore_marker(path: Path, previous: dict | None) -> None:
     sync_directory(path.parent)
 
 
+def recover_predecessor(
+    namespace: Path,
+    predecessor: Path,
+    session: AuthorizedSession,
+    expected: StoreIdentity,
+    *,
+    publication: str | None = None,
+) -> NamespaceHandle | None:
+    """A failed first intent write can leave only Castle's storage failure flag."""
+    if read_store_identity(predecessor) != expected:
+        raise _recovery()
+    try:
+        recovered = recover_namespace(namespace, predecessor, session, None)
+    except NamespaceError as error:
+        # Ordinary recovery refuses a prepared excision. Only Castle's
+        # cutover protocol can decide it.
+        if publication is None and error.code == "namespace-storage-recovery-required":
+            return None
+        raise
+    if recovered.cas_binding != expected or any(
+        op != publication for op in recovered.completed_operation_ids
+    ):
+        raise _recovery()
+    # The caller must still prove the original request and admission.
+    return open_namespace(namespace, predecessor, session)
+
+
 def recover(root: Path, manifest: ShelfManifest) -> None:
     """Resume only the exact locally authorized transition. Never guess a root."""
     from biblios.shelf import NAMESPACE_DIR, NAMESPACE_LOCK, Shelf
@@ -1434,17 +1463,16 @@ def recover(root: Path, manifest: ShelfManifest) -> None:
         # Ordinary admission can prove the process stopped before Castle
         # reserved the operation. A refusal is never evidence of that fact.
         original = None
+        session = LocalSession(ns, predecessor, lock)
         try:
-            original = open_namespace(ns, predecessor, LocalSession(ns, predecessor, lock))
+            original = open_namespace(ns, predecessor, session)
         except NamespaceError as error:
-            if publication and error.code == "namespace-storage-recovery-required":
-                if read_store_identity(predecessor) != expected:
-                    raise _recovery() from error
-                session = LocalSession(ns, predecessor, lock)
-                recovered = recover_namespace(ns, predecessor, session, None)
-                if set(recovered.completed_operation_ids) - {token}:
-                    raise _recovery() from error
-                original = open_namespace(ns, predecessor, session)
+            if error.code == "namespace-storage-recovery-required" and (
+                publication or (cutover and not successor.exists())
+            ):
+                original = recover_predecessor(
+                    ns, predecessor, session, expected, publication=token if publication else None
+                )
             elif publication and error.code == "namespace-coordinator-busy":
                 raise
             elif not cutover:

@@ -329,6 +329,26 @@
       "with": "        pass"
     }
   },
+  "pytest:project/tests/test_cleanup.py::test_interrupted_first_removal_commit_restores_admission[borrowed]": {
+    "command": "./bin/test -n 0 'project/tests/test_cleanup.py::test_interrupted_first_removal_commit_restores_admission[borrowed]' -q --tb=short",
+    "defect": "Assume every refused predecessor open means the borrowed owner already reserved an excision.",
+    "expect": "namespace-replacement-invalid",
+    "plant": {
+      "path": "project/biblios/history.py",
+      "replace": "        owner = cleanup.recover_predecessor(\n            binding.namespace_root, binding.castle_root, session, binding.expected_cas\n        )",
+      "with": "        owner = None"
+    }
+  },
+  "pytest:project/tests/test_cleanup.py::test_interrupted_first_removal_commit_restores_admission[directory]": {
+    "command": "./bin/test -n 0 'project/tests/test_cleanup.py::test_interrupted_first_removal_commit_restores_admission[directory]' -q --tb=short",
+    "defect": "Attempt ordinary repair only during source publication and force removal through specialized recovery.",
+    "expect": "namespace-replacement-invalid",
+    "plant": {
+      "path": "project/biblios/cleanup.py",
+      "replace": "                publication or (cutover and not successor.exists())",
+      "with": "                publication"
+    }
+  },
   "pytest:project/tests/test_cleanup.py::test_interrupted_output_on_another_device_refuses_a_substitute": {
     "command": "./bin/test -n 0 'project/tests/test_cleanup.py::test_interrupted_output_on_another_device_refuses_a_substitute' -q --tb=short",
     "defect": "Ignore a different file occupying the remembered temporary name.",

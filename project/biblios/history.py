@@ -1404,10 +1404,17 @@ def _check_unsubmitted(
     session.check_authorized("recover")
     try:
         owner = open_namespace(binding.namespace_root, binding.castle_root, session)
-    except NamespaceError:
-        # A prepared or retired predecessor refuses ordinary admission. Only
-        # Castle's explicit recovery path below can establish its outcome.
-        return
+    except NamespaceError as error:
+        if (
+            error.code != "namespace-storage-recovery-required"
+            or Path(document["successor_root"]).exists()
+        ):
+            return
+        owner = cleanup.recover_predecessor(
+            binding.namespace_root, binding.castle_root, session, binding.expected_cas
+        )
+        if owner is None:
+            return
     with owner:
         info = owner.info()
         manifest = ShelfManifest.read(binding.root / MANIFEST_NAME)
