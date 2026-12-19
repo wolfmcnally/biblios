@@ -56,6 +56,35 @@ def _file(shelf, name, data):
     return Attachment(entry.entry_id, entry.cas_id)
 
 
+def test_failed_table_readback_keeps_the_confirmed_creation(tmp_path, monkeypatch):
+    import pytest
+    from castle import tables
+    from castle.namespace import NamespaceError
+
+    shelf, _ = make_shelf(tmp_path)
+    options = dict(columns=(Column("body"),), operation_id=identifier())
+
+    def unavailable(handle, table_id):
+        raise NamespaceError("namespace-io-failed")
+
+    with shelf:
+        before = shelf.revision
+    for _ in range(2):
+        with open_shelf(shelf.root) as owner, monkeypatch.context() as fault:
+            fault.setattr(tables, "get_table", unavailable)
+            with pytest.raises(ConsumerError) as error:
+                owner.create_table("notes", **options)
+            assert (error.value.code, error.value.effect) == (
+                "namespace-io-failed",
+                "namespace-committed",
+            ), "lost the confirmed table creation"
+
+    with open_shelf(shelf.root) as fresh:
+        original = fresh.table("notes")
+        assert fresh.create_table("notes", **options).table_id == original.table_id
+        assert fresh.revision == before + 1
+
+
 def test_a_create_retry_follows_only_its_original_table(tmp_path):
     """A path is not an identity. A retry cannot switch tables or change its arguments."""
     shelf, _ = make_shelf(tmp_path)

@@ -717,6 +717,16 @@
       "with": "            for name, db in checkpoint_stores(binding.palace_root)[:1]:"
     }
   },
+  "pytest:project/tests/test_consumer_curation.py::test_curation_reports_storage_failure_against_the_actual_commit": {
+    "command": "./bin/test -n 0 'project/tests/test_consumer_curation.py::test_curation_reports_storage_failure_against_the_actual_commit' -q --tb=short",
+    "defect": "Forget the successful reply before a bound grant write.",
+    "expect": "misreported curation storage failure",
+    "plant": {
+      "path": "project/biblios/curation.py",
+      "replace": "                        effect = \"namespace-committed\"",
+      "with": "                        effect = \"uncertain\""
+    }
+  },
   "pytest:project/tests/test_consumer_curation.py::test_directory_open_finishes_only_a_proven_import": {
     "command": "./bin/test -n 0 'project/tests/test_consumer_curation.py::test_directory_open_finishes_only_a_proven_import' -q --tb=short",
     "defect": "Let an ordinary directory open refuse recoverable requests without consulting Castle recovery.",
@@ -1237,6 +1247,16 @@
       "with": "    issued = None"
     }
   },
+  "pytest:project/tests/test_lifecycle.py::test_file_commit_survives_failed_index_bookkeeping": {
+    "command": "./bin/test -n 0 'project/tests/test_lifecycle.py::test_file_commit_survives_failed_index_bookkeeping' -q --tb=short",
+    "defect": "Report a failed permission write as an unresolved namespace outcome.",
+    "expect": "lost the confirmed source commit",
+    "plant": {
+      "path": "project/biblios/shelf.py",
+      "replace": "                        effect = \"namespace-committed\"",
+      "with": "                        effect = \"uncertain\""
+    }
+  },
   "pytest:project/tests/test_lifecycle.py::test_first_use_recovery_follows_only_the_original_outcome": {
     "command": "./bin/test -n 0 'project/tests/test_lifecycle.py::test_first_use_recovery_follows_only_the_original_outcome' -q --tb=short",
     "defect": "Omit the first table's row store after the source commits.",
@@ -1353,8 +1373,8 @@
     "expect": "retry regenerated the request",
     "plant": {
       "path": "project/biblios/shelf.py",
-      "replace": "                _reserve_request(volatile, request)\n                intents = creation_intents(",
-      "with": "                _reserve_request(volatile, request)\n                if kind == \"create-file\":\n                    args[\"entry_id\"] = _uuid()\n                intents = creation_intents("
+      "replace": "_reserve_request(volatile, request)",
+      "with": "_reserve_request(volatile, request)\n                    if kind == \"create-file\":\n                        args[\"entry_id\"] = _uuid()"
     }
   },
   "pytest:project/tests/test_lifecycle.py::test_unsubmitted_paths_cannot_follow_a_replaced_directory": {
@@ -1860,6 +1880,16 @@
       "path": "project/biblios/cleanup.py",
       "replace": "        history._retire_index(shelf.local_binding(), [], rows=[row_index.path(tid, key)])",
       "with": "        pass"
+    }
+  },
+  "pytest:project/tests/test_tables.py::test_failed_table_readback_keeps_the_confirmed_creation": {
+    "command": "./bin/test -n 0 'project/tests/test_tables.py::test_failed_table_readback_keeps_the_confirmed_creation' -q --tb=short",
+    "defect": "Forward the effect of the read as the effect of creation.",
+    "expect": "lost the confirmed table creation",
+    "plant": {
+      "path": "project/biblios/tables.py",
+      "replace": "                    error.code, stage=\"curation\", effect=\"namespace-committed\"",
+      "with": "                    error.code, stage=\"curation\", effect=error.effect"
     }
   },
   "pytest:project/tests/test_tables.py::test_import_dependency_stops_erasure_before_any_effect": {

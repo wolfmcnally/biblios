@@ -527,6 +527,39 @@ def test_observer_failure_preserves_commit_and_original_retry(tmp_path: Path) ->
         fixture.close()
 
 
+def test_curation_reports_storage_failure_against_the_actual_commit(tmp_path, monkeypatch):
+    from biblios.derived import VolatileStore
+
+    def unavailable(*args):
+        raise sqlite3.OperationalError("failed storage step")
+
+    fixture = consumer_fixture(tmp_path)
+    try:
+        request = fixture.request()
+        for method, code, effect in (
+            ("record_intents", "durability-unavailable", "none"),
+            ("grant", "completion-unavailable", "namespace-committed"),
+        ):
+            with monkeypatch.context() as fault:
+                fault.setattr(VolatileStore, method, unavailable)
+                with pytest.raises(ConsumerError) as result:
+                    fixture.bound.curate(request)
+            assert (result.value.code, result.value.effect) == (code, effect), (
+                "misreported curation storage failure"
+            )
+            bound = fixture.reopen()
+            committed = method == "grant"
+            expected = "committed" if committed else "unknown"
+            assert bound.operation(request.operation_id).state == expected
+            assert bound.view.revision == request.expected_revision + committed
+        recovered = bound.curate(request)
+        assert recovered.replayed
+        assert bound.download(recovered.mutation.affected_entry_ids[0]) == request.action.data
+        assert bound.view.revision == request.expected_revision + 1
+    finally:
+        fixture.close()
+
+
 def test_unknown_dispatch_and_failed_completion_never_report_no_effect(
     tmp_path: Path, monkeypatch
 ) -> None:

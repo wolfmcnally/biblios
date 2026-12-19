@@ -470,6 +470,57 @@ def test_pending_replacement_binds_the_old_version_before_recovery(tmp_path):
         assert owner.download(other.entry_id) == b"independent"
 
 
+def test_file_commit_survives_failed_index_bookkeeping(tmp_path, monkeypatch, capsys):
+    import sqlite3
+
+    from biblios.derived import VolatileStore
+
+    shelf, settings = make_shelf(tmp_path)
+    with shelf:
+        revision = shelf.revision
+        manifest = (shelf.root / "shelf.json").read_bytes()
+    original = tmp_path / "first.txt"
+    original.write_bytes(TIDE.encode())
+    command = [
+        "add",
+        "--shelf",
+        str(shelf.root),
+        original.name,
+        str(original),
+        "--media-type",
+        "text/plain",
+        "--operation-id",
+        "create-once",
+        "--json",
+    ]
+
+    def unavailable(*args):
+        raise sqlite3.OperationalError("failed storage step")
+
+    for method, committed in (("record_intents", False), ("grant", True), ("stored_request", True)):
+        with monkeypatch.context() as fault:
+            fault.setattr(VolatileStore, method, unavailable)
+            assert cli.main(command) == 1
+        reply = capsys.readouterr()
+        assert not reply.out and "failed storage step" not in reply.err
+        with open_shelf(shelf.root) as owner:
+            assert owner.revision == revision + committed
+            if not committed:
+                assert "durability-unavailable (none)" in reply.err
+                assert not owner.ls() and (owner.root / "shelf.json").read_bytes() == manifest
+                continue
+            assert "completion-unavailable (namespace-committed)" in reply.err, (
+                "lost the confirmed source commit"
+            )
+            entry = owner.stat(original.name)
+            assert owner.download(entry.entry_id) == TIDE.encode()
+    assert cli.main(command) == 0 and json.loads(capsys.readouterr().out)["replayed"]
+    with open_shelf(shelf.root) as owner:
+        assert owner.revision == revision + 1
+        assert owner.reconcile(settings, embedder=HashEmbedder()).accepted
+        assert "Tide tables" in owner.read(entry.entry_id).text
+
+
 def test_committed_ingestion_recovers_its_mirror_without_redispatch(tmp_path):
     for kind in ("create-file", "replace-content", "duplicate"):
         shelf, settings = make_shelf(tmp_path / kind)

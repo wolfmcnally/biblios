@@ -20,6 +20,7 @@ import hashlib
 import json
 import os
 import re
+import sqlite3
 import threading
 import unicodedata
 import uuid
@@ -60,7 +61,8 @@ from palace.settings import initialize_store
 
 from biblios import cleanup
 from biblios.config import Settings
-from biblios.control import ConsumerError, stage_text, sync_directory
+from biblios.control import ConsumerError, Effect, stage_text, sync_directory
+from biblios.curation import creation_intents, curation_failure, protect_publication
 from biblios.entries import DIRECTORY_METADATA, Entry, EntryMetadata, path_of, view
 from biblios.errors import (
     BibliosError,
@@ -553,8 +555,11 @@ class Shelf(TableAccess):
             raise ConsumerError(
                 "namespace-storage-recovery-required", stage="curation", effect="recovery-required"
             )
-        with closing(VolatileStore(self.palace_store)) as volatile:
-            stored = volatile.stored_request(request_id)
+        try:
+            with closing(VolatileStore(self.palace_store)) as volatile:
+                stored = volatile.stored_request(request_id)
+        except sqlite3.Error as error:
+            raise curation_failure("namespace-committed") from error
         if status.result.kind == "set-metadata":
             if stored is not None and stored != status.result.request_fingerprint:
                 raise ConsumerError("operation-conflict", stage="curation")
@@ -595,23 +600,28 @@ class Shelf(TableAccess):
             request = MutationRequest(
                 self._namespace_id, self._cas, revision, operation_id or _uuid(), kind, args
             )
-            from biblios.curation import creation_intents, protect_publication
             from biblios.derived import VolatileStore
 
-            if kind in ("delete-entry", "delete-subtree"):
-                return _mutation(cleanup.remove(self, request), args, replayed=False)
+            effect: Effect = "none"
+            try:
+                if kind in ("delete-entry", "delete-subtree"):
+                    return _mutation(cleanup.remove(self, request), args, replayed=False)
 
-            protect_publication(self, request)
-            with closing(VolatileStore(self.palace_store)) as volatile:
-                _reserve_request(volatile, request)
-                intents = creation_intents(kind, args, self._live() if kind == "duplicate" else {})
-                if intents:
-                    # A creation's intent precedes dispatch. Only a commit gives a grant.
-                    volatile.record_intents(request.operation_id, revision, list(intents))
-                with cleanup.queued(self, request):
-                    result = execute_namespace(self._handle, request, content or {})
-                if intents:
-                    volatile.grant(request.operation_id, result)
+                protect_publication(self, request)
+                with closing(VolatileStore(self.palace_store)) as volatile:
+                    _reserve_request(volatile, request)
+                    live = self._live() if kind == "duplicate" else {}
+                    intents = creation_intents(kind, args, live)
+                    if intents:
+                        volatile.record_intents(request.operation_id, revision, intents)
+                    with cleanup.queued(self, request):
+                        effect = "uncertain"
+                        result = execute_namespace(self._handle, request, content or {})
+                        effect = "namespace-committed"
+                    if intents:
+                        volatile.grant(request.operation_id, result)
+            except sqlite3.Error as error:
+                raise curation_failure(effect) from error
         return _mutation(result, args, replayed=False)
 
     def _record(self, path: str) -> EntryRecord:

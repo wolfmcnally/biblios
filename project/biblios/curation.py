@@ -7,6 +7,7 @@ canonical request/result is the sole durable namespace retry authority.
 from __future__ import annotations
 
 import hashlib
+import sqlite3
 import unicodedata
 import uuid
 from contextlib import closing, nullcontext
@@ -24,7 +25,7 @@ from castle.namespace import (
 )
 
 from biblios.config import DEFAULT_MAX_FILE_BYTES, Settings
-from biblios.control import CallControl, ConsumerError, Observation, observe
+from biblios.control import CallControl, ConsumerError, Effect, Observation, observe
 from biblios.entries import DIRECTORY_METADATA, EntryMetadata, path_of
 
 if TYPE_CHECKING:
@@ -435,6 +436,17 @@ def creation_intents(kind: str, args: dict, live: dict) -> list[tuple[str, str, 
     return []
 
 
+def curation_failure(effect: Effect) -> ConsumerError:
+    """Only the returned Castle result establishes a commit for this request."""
+    if effect == "namespace-committed":
+        code = "completion-unavailable"
+    elif effect == "uncertain":
+        code = "mutation-outcome-unknown"
+    else:
+        code = "durability-unavailable"
+    return ConsumerError(code, stage="curation", effect=effect)
+
+
 def execute(
     bound: BoundShelf,
     request: CurationRequest,
@@ -450,7 +462,7 @@ def execute(
         handle = bound._shelf._handle
         bound._admit(write=True)
         control.check("curation")
-        dispatched = False
+        effect: Effect = "none"
         try:
             file_bytes = settings.max_file_bytes if settings is not None else DEFAULT_MAX_FILE_BYTES
             limits = replace(
@@ -505,8 +517,9 @@ def execute(
                                 compiled.operation_id, request.expected_revision, intents
                             )
                     with nullcontext() if replayed else cleanup.queued(bound._shelf, compiled):
-                        dispatched = True
+                        effect = "uncertain"
                         result = execute_namespace(handle, compiled, sources)
+                        effect = "namespace-committed"
                     if (
                         replayed
                         and compiled.kind
@@ -531,19 +544,15 @@ def execute(
         except NamespaceError as error:
             raise ConsumerError(error.code, stage="curation", effect=error.effect) from error
         except Exception as error:
-            raise ConsumerError(
-                "mutation-outcome-unknown" if dispatched else "request-invalid",
-                stage="curation",
-                effect="uncertain" if dispatched else "none",
-            ) from error
+            if isinstance(error, sqlite3.Error) or effect != "none":
+                raise curation_failure(effect) from error
+            raise ConsumerError("request-invalid", stage="curation") from error
         try:
             view = bound._admit()
         except Exception as error:
             # The durable result already returned. Failed completion admission must
             # never invite the caller to submit a replacement operation identity.
-            raise ConsumerError(
-                "completion-unavailable", stage="curation", effect="namespace-committed"
-            ) from error
+            raise curation_failure("namespace-committed") from error
         observation = Observation(
             request.operation_id,
             "curation",

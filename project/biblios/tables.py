@@ -161,7 +161,13 @@ class TableAccess:
                 )
                 cleanup._local(shelf, exclusive=False)
                 shelf._mutate(req.kind, req.args, operation_id=op)
-            return LiveTable(self, source.get_table(shelf._handle, tid))
+            # Creation or exact replay succeeded before this separate read.
+            try:
+                return LiveTable(self, source.get_table(shelf._handle, tid))
+            except NamespaceError as error:
+                raise ConsumerError(
+                    error.code, stage="curation", effect="namespace-committed"
+                ) from error
 
     def table(self, path: str, *, control: CallControl = CallControl()) -> LiveTable:
         """Resolve a path once. Subsequent operations follow the table's identity."""
