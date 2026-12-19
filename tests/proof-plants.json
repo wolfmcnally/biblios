@@ -1,4 +1,64 @@
 {
+  "pytest:project/tests/test_acceleration.py::test_a_feed_failure_uses_available_evidence_for_its_effect": {
+    "command": "./bin/test -n 0 'project/tests/test_acceleration.py::test_a_feed_failure_uses_available_evidence_for_its_effect' -q --tb=short",
+    "defect": "Assume a lost return without a readback means the request did nothing.",
+    "expect": "the diagnostic guessed the effect of a feed failure",
+    "plant": {
+      "path": "project/biblios/consumer.py",
+      "replace": "                effect = \"derived-committed\" if failure is None else \"uncertain\"",
+      "with": "                effect = \"derived-committed\" if failure is None else \"none\""
+    }
+  },
+  "pytest:project/tests/test_acceleration.py::test_a_feed_guard_fences_repeated_resets_and_later_disable": {
+    "command": "./bin/test -n 0 'project/tests/test_acceleration.py::test_a_feed_guard_fences_repeated_resets_and_later_disable' -q --tb=short",
+    "defect": "Omit the comparison inside writer admission.",
+    "expect": "DID NOT RAISE ConsumerError",
+    "plant": {
+      "path": "project/biblios/consumer.py",
+      "replace": "            if if_epoch is not None and (before is None or before.epoch != if_epoch):",
+      "with": "            if False:"
+    }
+  },
+  "pytest:project/tests/test_acceleration.py::test_a_hot_feed_journal_requires_the_admitted_writer": {
+    "command": "./bin/test -n 0 'project/tests/test_acceleration.py::test_a_hot_feed_journal_requires_the_admitted_writer' -q --tb=short",
+    "defect": "Skip automatic rollback admission for a spilled transaction.",
+    "expect": "DID NOT RAISE ConsumerError",
+    "plant": {
+      "path": "project/biblios/cleanup.py",
+      "replace": "    _recover_journals(shelf)",
+      "with": "    pass"
+    }
+  },
+  "pytest:project/tests/test_acceleration.py::test_a_lost_feed_reply_is_resolved_under_the_same_writer[disable]": {
+    "command": "./bin/test -n 0 'project/tests/test_acceleration.py::test_a_lost_feed_reply_is_resolved_under_the_same_writer[disable]' -q --tb=short",
+    "defect": "Treat every raised feed response as a refusal.",
+    "expect": "vector-feed-failed (none)",
+    "plant": {
+      "path": "project/biblios/consumer.py",
+      "replace": "                if after == before:",
+      "with": "                if True:"
+    }
+  },
+  "pytest:project/tests/test_acceleration.py::test_a_lost_feed_reply_is_resolved_under_the_same_writer[enable]": {
+    "command": "./bin/test -n 0 'project/tests/test_acceleration.py::test_a_lost_feed_reply_is_resolved_under_the_same_writer[enable]' -q --tb=short",
+    "defect": "Treat every raised feed response as a refusal.",
+    "expect": "vector-feed-failed (none)",
+    "plant": {
+      "path": "project/biblios/consumer.py",
+      "replace": "                if after == before:",
+      "with": "                if True:"
+    }
+  },
+  "pytest:project/tests/test_acceleration.py::test_a_lost_feed_reply_is_resolved_under_the_same_writer[reset]": {
+    "command": "./bin/test -n 0 'project/tests/test_acceleration.py::test_a_lost_feed_reply_is_resolved_under_the_same_writer[reset]' -q --tb=short",
+    "defect": "Treat every raised feed response as a refusal.",
+    "expect": "vector-feed-failed (none)",
+    "plant": {
+      "path": "project/biblios/consumer.py",
+      "replace": "                if after == before:",
+      "with": "                if True:"
+    }
+  },
   "pytest:project/tests/test_acceleration.py::test_accelerated_search_matches_exact_search_through_every_writer[single]": {
     "command": "./bin/test -n 0 'project/tests/test_acceleration.py::test_accelerated_search_matches_exact_search_through_every_writer[single]' -q",
     "defect": "Lose the accelerated leg when reporting an exact answer to a caller.",
@@ -485,6 +545,16 @@
       "path": "project/biblios/core.py",
       "replace": "                    \"acceptance-unacknowledged\",",
       "with": "                    \"committed\","
+    }
+  },
+  "pytest:project/tests/test_core.py::test_a_replaced_source_is_never_served_from_its_old_stage_and_keeps_old_bytes": {
+    "command": "./bin/test -n 0 'project/tests/test_core.py::test_a_replaced_source_is_never_served_from_its_old_stage_and_keeps_old_bytes' -q --tb=short",
+    "defect": "Skip moving the displaced file to its retained name.",
+    "expect": "old mirror lost before cleanup",
+    "plant": {
+      "path": "project/biblios/mirrors.py",
+      "replace": "    moved = _retain(partial, path.parent, entry_id, provenance)",
+      "with": "    moved = partial"
     }
   },
   "pytest:project/tests/test_core.py::test_castle_validation_and_admission_per_brought_current_entry_do_not_grow_with_n": {

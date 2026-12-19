@@ -11,7 +11,7 @@ import json
 import math
 import sqlite3
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from dataclasses import replace
 from threading import Lock
 from typing import TYPE_CHECKING, TypeVar
@@ -31,8 +31,8 @@ from biblios.control import (
     Observation,
     ShelfView,
     Stage,
-    durable_writes,
     provider_outcome,
+    write_database,
 )
 from biblios.curation import (
     CopyIdentity,
@@ -519,59 +519,101 @@ class BoundShelf(TableAccess):
         )
 
     def enable_vector_feed(
-        self, *, new_lineage: bool = False, control: CallControl = CallControl()
+        self,
+        *,
+        new_lineage: bool = False,
+        if_epoch: str | None = None,
+        control: CallControl = CallControl(),
     ) -> StoredVectors:
-        """Opt this shelf's index into Palace's vector change feed, which an accelerated
-        search needs, through the shelf's one writer. An existing feed is kept as it is;
-        ``new_lineage`` starts a new lineage from the store as it is, the explicit remedy
-        for a diverged feed. Indexing writes record into the feed from then on."""
+        """Enable the feed or explicitly start a new lineage to resolve divergence.
 
-        def enable(conn: sqlite3.Connection) -> None:
-            from palace.index.vector_feed import enable_vector_feed, vector_feed_enabled
+        Pass the current enabled feed's epoch to fence a reset against both a
+        repeated request and a replacement by another writer.
+        """
+        return self._feed_write(True, if_epoch, control, new_lineage=new_lineage)
 
-            if new_lineage or not vector_feed_enabled(conn):
-                enable_vector_feed(conn)
-
-        return self._feed_write(enable, control)
-
-    def disable_vector_feed(self, *, control: CallControl = CallControl()) -> StoredVectors:
-        """Drop this shelf's vector change feed through the shelf's one writer. A cache
-        then reports the shelf unavailable (``feed-disabled``)."""
-
-        def disable(conn: sqlite3.Connection) -> None:
-            from palace.index.vector_feed import disable_vector_feed
-
-            disable_vector_feed(conn)
-
-        return self._feed_write(disable, control)
+    def disable_vector_feed(
+        self, *, if_epoch: str | None = None, control: CallControl = CallControl()
+    ) -> StoredVectors:
+        """Drop the feed, optionally only if its enabled lineage is still current."""
+        return self._feed_write(False, if_epoch, control)
 
     def _feed_write(
-        self, write: Callable[[sqlite3.Connection], None], control: CallControl
+        self, enable: bool, if_epoch: str | None, control: CallControl, *, new_lineage: bool = False
     ) -> StoredVectors:
+        from palace.index.vector_feed import disable_vector_feed, enable_vector_feed
+
         from biblios.acceleration import stored_vectors
 
         with self._writer("vector-feed", stage="index", control=control):
             database = self._shelf.chunks_db
+            shelf_id = self.binding.shelf_id
             if not database.is_file():
                 raise ConsumerError("index-unbuilt", stage="index")
+            control.check("index")
             try:
-                conn = sqlite3.connect(database, isolation_level=None)
-                try:
+                before = stored_vectors(shelf_id, database)
+            except ConsumerError as error:
+                # Only an explicit reset or disable can repair malformed state.
+                if (
+                    error.code != "vector-feed-malformed"
+                    or if_epoch is not None
+                    or (enable and not new_lineage)
+                ):
+                    raise
+                before = None
+            except (sqlite3.Error, OSError) as error:
+                raise ConsumerError("vector-feed-failed", stage="index") from error
+            if if_epoch is not None and (before is None or before.epoch != if_epoch):
+                raise ConsumerError("vector-feed-changed", stage="index")
+            if enable and not new_lineage and before is not None and before.feed == "enabled":
+                return before
+
+            dispatched = False
+            failure = None
+            try:
+                with closing(write_database(database)) as conn:
                     conn.enable_load_extension(True)
                     sqlite_vec.load(conn)
                     conn.enable_load_extension(False)
-                    durable_writes(conn)
-                    write(conn)
-                finally:
-                    conn.close()
+                    control.check("index")
+                    dispatched = True
+                    if enable:
+                        enable_vector_feed(conn)
+                    else:
+                        disable_vector_feed(conn)
             except Exception as error:
-                # Palace runs each feed write in one transaction and rolls it back.
-                raise ConsumerError("vector-feed-failed", stage="index") from error
+                if not dispatched:
+                    if isinstance(error, ConsumerError):
+                        raise
+                    raise ConsumerError("vector-feed-failed", stage="index") from error
+                failure = error
+
+            # Palace commits before it can return. Check the original and current
+            # snapshots on independent connections without yielding the writer.
             try:
-                return stored_vectors(self.binding.shelf_id, database)
+                after = stored_vectors(shelf_id, database)
             except Exception as error:
                 code = error.code if isinstance(error, ConsumerError) else "vector-feed-failed"
-                raise ConsumerError(code, stage="index", effect="derived-committed") from error
+                effect = "derived-committed" if failure is None else "uncertain"
+                raise ConsumerError(code, stage="index", effect=effect) from error
+            if failure is not None:
+                if after == before:
+                    raise ConsumerError("vector-feed-failed", stage="index") from failure
+                # A visible change alone does not verify a refused disk flush.
+                if isinstance(failure, OSError) or getattr(
+                    failure, "sqlite_errorcode", 0
+                ) & 0xFF in (sqlite3.SQLITE_IOERR, sqlite3.SQLITE_FULL):
+                    raise ConsumerError(
+                        "vector-feed-failed", stage="index", effect="uncertain"
+                    ) from failure
+            if after.feed != ("enabled" if enable else "disabled") or (
+                enable and before is not None and before.epoch == after.epoch
+            ):
+                raise ConsumerError(
+                    "vector-feed-failed", stage="index", effect="uncertain"
+                ) from failure
+            return after
 
     def _warm_vectors(self, acceleration: VectorAcceleration) -> bool:
         """Load under the lifetime's active work (close waits), never under the reader

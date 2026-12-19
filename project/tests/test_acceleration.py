@@ -512,6 +512,184 @@ def test_feed_writes_need_the_writer(tmp_path: Path, blocker: str, monkeypatch) 
         fixture.close()
 
 
+@pytest.mark.parametrize("change", ["enable", "reset", "disable"])
+def test_a_lost_feed_reply_is_resolved_under_the_same_writer(tmp_path, monkeypatch, change):
+    """The dependency can commit a change and then lose its return value."""
+    import palace.index.vector_feed as feed
+
+    fixture = _shelf(tmp_path, TEXTS[:1], feed=change != "enable")
+    try:
+        bound = fixture.bound
+        previous = bound.vector_status()
+        method = "disable_vector_feed" if change == "disable" else "enable_vector_feed"
+        arguments = {"new_lineage": True} if change == "reset" else {}
+        write = getattr(feed, method)
+        committed = []
+
+        def lost(conn):
+            committed.append(write(conn))
+            raise sqlite3.OperationalError("lost writer reply")
+
+        with monkeypatch.context() as fault:
+            fault.setattr(feed, method, lost)
+            observed = getattr(bound, method)(**arguments)
+        owner = fixture.reopen()
+        assert len(committed) == 1 and observed == owner.vector_status() != previous, (
+            "lost the committed feed transition"
+        )
+        assert observed.feed == ("disabled" if change == "disable" else "enabled")
+        assert observed.epoch != previous.epoch and _search(owner).hits
+    finally:
+        fixture.close()
+
+
+def test_a_feed_guard_fences_repeated_resets_and_later_disable(tmp_path):
+    fixture = _shelf(tmp_path, TEXTS[:1])
+    try:
+        before = fixture.bound.vector_status()
+        first = fixture.bound.enable_vector_feed(new_lineage=True, if_epoch=before.epoch)
+        owner = fixture.reopen()
+        assert first.epoch != before.epoch
+        for apply in (
+            lambda: owner.enable_vector_feed(new_lineage=True, if_epoch=before.epoch),
+            lambda: owner.disable_vector_feed(if_epoch=before.epoch),
+        ):
+            with pytest.raises(ConsumerError, match="vector-feed-changed") as refused:
+                apply()
+            assert refused.value.effect == "none" and owner.vector_status() == first
+        assert owner.disable_vector_feed(if_epoch=first.epoch).feed == "disabled"
+        replacement = owner.enable_vector_feed()
+        with pytest.raises(ConsumerError, match="vector-feed-changed"):
+            owner.disable_vector_feed(if_epoch=first.epoch)
+        assert fixture.reopen().vector_status() == replacement
+    finally:
+        fixture.close()
+
+
+def test_a_feed_failure_uses_available_evidence_for_its_effect(tmp_path, monkeypatch):
+    import palace.index.vector_feed as feed
+
+    from biblios import acceleration
+
+    fixture = _shelf(tmp_path, TEXTS[:1])
+    try:
+        bound = fixture.bound
+        before = bound.vector_status()
+        original, status = feed.enable_vector_feed, acceleration.stored_vectors
+        changed = []
+
+        def reject(conn):
+            raise sqlite3.OperationalError("writer refused")
+
+        def acknowledge(conn):
+            result = original(conn)
+            changed.append(result.epoch)
+            return result
+
+        def lost(conn):
+            acknowledge(conn)
+            raise sqlite3.OperationalError("reply lost")
+
+        def flush_error(conn):
+            acknowledge(conn)
+            raise OSError("flush failed")
+
+        def unavailable(*args, **kwargs):
+            if changed:
+                raise sqlite3.OperationalError("read unavailable")
+            return status(*args, **kwargs)
+
+        for writer, effect in (
+            (reject, "none"),
+            (lost, "uncertain"),
+            (acknowledge, "derived-committed"),
+            (flush_error, "uncertain"),
+        ):
+            changed.clear()
+            with monkeypatch.context() as fault:
+                fault.setattr(feed, "enable_vector_feed", writer)
+                if writer is not flush_error:
+                    fault.setattr(acceleration, "stored_vectors", unavailable)
+                with pytest.raises(ConsumerError) as failure:
+                    bound.enable_vector_feed(new_lineage=True)
+                assert failure.value.effect == effect, (
+                    "the diagnostic guessed the effect of a feed failure"
+                )
+            bound = fixture.reopen()
+            if writer is reject:
+                assert bound.vector_status() == before
+            else:
+                assert changed == [bound.vector_status().epoch]
+    finally:
+        fixture.close()
+
+
+def test_a_hot_feed_journal_requires_the_admitted_writer(tmp_path: Path):
+    """A read-only probe cannot roll back a crash after dirty pages reach the database."""
+    from tests.consumer_fixtures import inventory
+
+    fixture = _shelf(tmp_path, TEXTS[:1])
+    try:
+        before = fixture.bound.vector_status()
+        fixture.bound.checkpoint()
+        database = fixture.bound._shelf.chunks_db
+        original = database.read_bytes()
+        fixture.close()
+        child = r"""
+import json, os, sys
+import palace.index.vector_feed as feed
+from biblios.binding import open_bound_shelf
+from castle.namespace_environment import LocalSession
+from tests.consumer_fixtures import binding_from_document
+
+disable = feed.disable_vector_feed
+
+def stop_before_commit(sql):
+    if sql.strip().upper() == 'COMMIT':
+        os._exit(71)
+
+def spill(conn):
+    conn.execute("PRAGMA cache_size=1")
+    conn.execute("PRAGMA cache_spill=1")
+    conn.set_trace_callback(stop_before_commit)
+    return disable(conn)
+
+feed.disable_vector_feed = spill
+binding = binding_from_document(json.loads(sys.argv[1]))
+session = LocalSession(binding.namespace_root, binding.castle_root, binding.root / "namespace.lock")
+with open_bound_shelf(binding, session) as owner:
+    owner.disable_vector_feed()
+"""
+        document = json.dumps(asdict(replace(fixture.binding, ownership="owned")), default=str)
+        failed = subprocess.run(
+            [sys.executable, "-c", child, document],
+            cwd=Path(__file__).resolve().parents[1],
+            timeout=60,
+        )
+        assert failed.returncode == 71
+        assert database.read_bytes() != original
+        journal = database.with_name(database.name + "-journal")
+        assert journal.stat().st_size
+        root = fixture.binding.palace_root
+        interrupted = inventory(root)
+        with pytest.raises(ConsumerError, match="readable-checkpoint-required"):
+            fixture.reopen(read_only=True)
+        assert inventory(root) == interrupted
+        with writer_lock(root, operation="held by an earlier owner"):
+            with pytest.raises(ConsumerError, match="writer-busy"):
+                fixture.reopen()
+            assert journal.exists() and database.read_bytes() != original
+        owner = fixture.reopen()
+        assert not journal.exists() and database.read_bytes() == original, (
+            "writer did not recover the pre-commit database"
+        )
+        assert owner.vector_status() == before
+        assert fixture.reopen(read_only=True).vector_status() == before
+        assert _search(fixture.bound).hits
+    finally:
+        fixture.close()
+
+
 def test_a_malformed_feed_fails_closed_with_its_own_code(tmp_path: Path) -> None:
     """Failure mode: a malformed feed state row (raised as Palace's plain error from its
     feed code) is reported as an ordinary or generic failure by search or status."""

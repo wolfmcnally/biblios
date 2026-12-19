@@ -1,6 +1,5 @@
 # Consumer Adoption
 
-A writer can call `mark_dirty` to queue changed files. Its status reflects newly queued work. A read-only client sees the last readable checkpoint and never opens the temporary queue. Inspecting stage and entry status still requires writer access and preserves that checkpoint.
 The Biblios library can operate a shelf inside storage and provider lifetimes owned by another application. This lane adds no CLI or MCP command and no security boundary. Applications retain authorization, encryption, audit and publication decisions.
 
 ## Choose the binding and lifetime
@@ -49,6 +48,8 @@ Keep the original request and operation ID. A retry after a lost reply returns t
 
 Each file commits independently. An interrupted pass can replay accepted entries and report `uncertain` for a possible provider call without a saved reply. Check `yielded`, `pending_stages` and the provider's records. A fresh pass can repeat embedding charges. To authorize another attempt at conversion or rendering, use a new operation ID with `retry_uncertain=True`. On `stage-cleanup-required`, retry the original request to finish cleanup. If you authenticate stages, record the acceptance and resume with your authority. Upgrade writers together after resolving outstanding work.
 
+A writer can call `mark_dirty` to queue changed files. Its status reflects newly queued work. A read-only client sees the last readable checkpoint and never opens the temporary queue. Inspecting stage and entry status still requires writer access and preserves that checkpoint.
+
 The writer's separate `checkpoint` prepares dynamic read-only access. Source distributions include a runnable `examples/consumer_binding.py` example with deterministic local providers.
 
 ## Handle provider throttling
@@ -58,6 +59,8 @@ Palace raises a typed provider failure that records whether the provider may hav
 ## Opt in to exact vector acceleration
 
 A long-lived process may build one `VectorAcceleration(budget_bytes=..., on_unavailable="refuse" | "fallback")` and pass it as `acceleration=` to bound single-shelf or stack search. For a shelf whose index has opted in with `bound.enable_vector_feed()`, the vector leg is served from Palace's exact in-memory cache with the same answer as the exhaustive search; the result's `vector_routes` says per shelf whether legs came from memory, from the exact SQL (`oracle`), or from a visible fallback, and is `None` when no acceleration was passed. Only operational unavailability (`feed-disabled`, `budget`, `queue-full`, `snapshot`) can fall back; integrity and authorization failures always fail. Monitor stored vectors with `bound.vector_status()` (store scope, `None` when unknown), the cache's budget, owned bytes, headroom and counters with `acceleration.stats()` (the cache's own estimate), and the process's peak resident memory with `stats().process_peak_rss_bytes` (operating system). Nothing is accelerated by default. The source distribution's `ADOPTION.md` states the full contract and its limits.
+
+To reset or disable an enabled feed, record its current `bound.vector_status().epoch`. Supply that non-null value as `if_epoch=` on `enable_vector_feed(new_lineage=True)` or `disable_vector_feed()`. A stale condition refuses without touching the replacement. An unconditional reset starts another lineage each time. After an interruption, reopen with writer access and check status. A reader cannot undo an interrupted transaction.
 
 ## Ask for one result per source
 

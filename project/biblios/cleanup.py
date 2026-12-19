@@ -1462,11 +1462,41 @@ def wake(shelf: Shelf) -> None:
     timer.start()
 
 
+def _recover_journals(shelf: Shelf) -> None:
+    """Let SQLite undo a spilled transaction before even the first index read."""
+    if shelf.sealed or shelf._handle.read_only:
+        return
+    databases = [
+        db
+        for db in _stores(shelf.palace_store)
+        if db.with_name(db.name + "-journal").exists(follow_symlinks=False)
+    ]
+    if not databases:
+        return
+    # A leftover journal is only a reason to check. SQLite tests its header
+    # and locks before rollback. Never erase a sidecar or open a missing store.
+    with shelf._mutex, writer(shelf.root, palace=shelf.palace_store):
+        for db in databases:
+            try:
+                if not db.is_file():
+                    raise ConsumerError(
+                        "index-missing", stage="binding", effect="recovery-required"
+                    )
+                with closing(write_database(db, timeout=0)) as conn:
+                    conn.execute("SELECT 1 FROM sqlite_schema LIMIT 1").fetchone()
+                sync_directory(db.parent)
+            except (sqlite3.Error, OSError) as error:
+                raise ConsumerError(
+                    "index-unreadable", stage="binding", effect="recovery-required"
+                ) from error
+
+
 def resume(shelf: Shelf) -> None:
     if shelf._layout is None:
         from biblios.binding import validate_disposition
 
         validate_disposition(shelf.palace_store, shelf._cas.epoch_id)
+    _recover_journals(shelf)
     if shelf.manifest.schema != MANAGED_SCHEMA and not (shelf.root / _LEDGER).exists():
         return
     with shelf._mutex:

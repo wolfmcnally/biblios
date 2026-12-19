@@ -152,14 +152,21 @@ def test_a_grant_row_alone_is_not_creation_authority_under_a_stage_authority(she
     assert embedder.calls == [] and not shelf.mirror_path(entry_id).exists()
 
 
-def test_a_replaced_source_is_never_served_from_its_old_stage_and_keeps_old_bytes(shelf):
+def test_a_replaced_source_is_never_served_from_its_old_stage_and_keeps_old_bytes(
+    shelf, monkeypatch
+):
+    from biblios import cleanup
+
     shelf, settings = shelf
     embedder = HashEmbedder()
     reranker = OverlapReranker()
     entry_id = shelf.add("notes/a.md", b"# A\n\nkelp forests\n").affected_entry_ids[0]
     shelf.reconcile(settings, embedder=embedder)
     old = shelf.mirror_path(entry_id).read_bytes()
-    shelf.update("notes/a.md", b"# A\n\ncoral reefs\n")
+    # Inspect both sides of the scheduled cleanup, independent of machine speed.
+    with monkeypatch.context() as hold:
+        hold.setattr(cleanup, "wake", lambda _shelf: None)
+        shelf.update("notes/a.md", b"# A\n\ncoral reefs\n")
     # Between the replacement and its conversion, the old rows are withheld.
     assert shelf.search("kelp", embedder=embedder, reranker=reranker).hits == ()
     result = shelf.reconcile(settings, embedder=embedder)
@@ -167,7 +174,11 @@ def test_a_replaced_source_is_never_served_from_its_old_stage_and_keeps_old_byte
     hits = shelf.search("coral", embedder=embedder, reranker=reranker).hits
     assert hits and hits[0].entry_id == entry_id
     kept = list(shelf.mirror_root.glob(f"{entry_id}.md.retained-*"))
-    assert [path.read_bytes() for path in kept] == [old]
+    assert [path.read_bytes() for path in kept] == [old], "old mirror lost before cleanup"
+    assert shelf.cleanup_status().pending == 1
+    assert shelf.drain_cleanup().pending == 0
+    assert not kept[0].exists()
+    assert shelf.search("coral", embedder=embedder, reranker=reranker).hits[0].entry_id == entry_id
 
 
 def test_curation_replays_exactly_after_its_paths_changed(shelf):
