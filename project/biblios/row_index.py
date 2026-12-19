@@ -67,14 +67,8 @@ def install(shelf: Shelf) -> None:
 
 
 def notify(shelf: Shelf, receipt: source.RowReceipt) -> None:
-    # Cover the common one-row change while it is current. Never make a
-    # writer catch up an imported table or a missing wakeup. The source
-    # cursor remains authoritative if this process stops between stores.
-    if receipt.kind != "select-columns":
-        table = source.get_table(shelf._handle, receipt.table_id)
-        with cleanup.ledger(shelf.root, write=True) as db:
-            if _through(db, table) == table.sequence - 1:
-                _sync(shelf, db, [table], single_page=True)
+    # Castle committed both the row and its place in the change feed.
+    # Discovery advances the index cursor when it can also save the work.
     if receipt.kind in ("update", "select-columns"):
         cleanup.wake(shelf)
     if shelf._row_worker:

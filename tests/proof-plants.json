@@ -1782,6 +1782,16 @@
       "with": "    if plan is None:"
     }
   },
+  "pytest:project/tests/test_tables.py::test_row_commit_survives_offline_index_discovery": {
+    "command": "./bin/test -n 0 'project/tests/test_tables.py::test_row_commit_survives_offline_index_discovery' -q --tb=short",
+    "defect": "Synchronously discover row work on the source commit path again.",
+    "expect": "row commit depended on index discovery",
+    "plant": {
+      "path": "project/biblios/row_index.py",
+      "replace": "    # Castle committed both the row and its place in the change feed.\n    # Discovery advances the index cursor when it can also save the work.",
+      "with": "    # Cover the common one-row change while it is current. Never make a\n    # writer catch up an imported table or a missing wakeup. The source\n    # cursor remains authoritative if this process stops between stores.\n    if receipt.kind != \"select-columns\":\n        table = source.get_table(shelf._handle, receipt.table_id)\n        with cleanup.ledger(shelf.root, write=True) as db:\n            if _through(db, table) == table.sequence - 1:\n                _sync(shelf, db, [table], single_page=True)"
+    }
+  },
   "pytest:project/tests/test_tables.py::test_row_throttle_stops_admission_and_survives_reopen": {
     "command": "./bin/test -n 0 'project/tests/test_tables.py::test_row_throttle_stops_admission_and_survives_reopen' -q",
     "defect": "Return terminal failure on a definite provider rejection even though the row has a retry time.",

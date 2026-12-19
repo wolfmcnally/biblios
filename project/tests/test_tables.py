@@ -281,6 +281,84 @@ def test_withdrawal_during_rerank_stops_retry_and_late_hit(tmp_path, monkeypatch
         )
 
 
+def _stop_before_indexing(root, row_id, operation_id):
+    import os
+    from pathlib import Path
+
+    def offline(*args, **kwargs):
+        raise OSError("index discovery unavailable")
+
+    with open_shelf(Path(root)) as owner:
+        row_index._sync = offline
+        updated = owner.table("messages").update(
+            row_id, {"body": "mallow"}, if_version=1, operation_id=operation_id
+        )
+        if updated.version == 2:
+            os._exit(78)
+
+
+def test_row_commit_survives_offline_index_discovery(tmp_path):
+    """A derived cursor write after commit can fail the reply and hide missed work."""
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    shelf, settings = make_shelf(tmp_path)
+    embedder = HashEmbedder()
+    operation = identifier()
+    with shelf:
+        first = _messages(shelf).insert({"body": "foxglove"})
+        shelf.reconcile(settings, embedder=embedder)
+        assert shelf.wait_indexed(first).outcome == "indexed"
+        revision = shelf.revision
+
+    writer = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "from tests.test_tables import _stop_before_indexing; import sys; "
+            "_stop_before_indexing(*sys.argv[1:])",
+            str(shelf.root),
+            first.row_id,
+            operation,
+        ],
+        env=dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1])),
+        timeout=30,
+    )
+    assert writer.returncode == 78, "row commit depended on index discovery"
+
+    with open_shelf(shelf.root) as fresh:
+        messages = fresh.table("messages")
+        assert messages.get(first.row_id).values == {"body": "mallow"}
+        saved = fresh.row_operation(operation)
+        assert saved and saved.version == 2
+        status = fresh.index_status()
+        (behind,) = status.tables
+        assert status.shelf_id == saved.shelf_id and status.revision == revision
+        assert status.lagging and behind.table_id == saved.table_id
+        assert behind.pending == 1 and behind.indexed_through < behind.sequence == saved.sequence
+
+        def search():
+            result = fresh.search(
+                "mallow", embedder=embedder, reranker=OverlapReranker(), include_rows=True
+            )
+            return [(hit.row_id, hit.version) for hit in result.hits]
+
+        assert fresh.wait_indexed(saved).outcome == "pending" and not search()
+        with fresh.row_worker(embedder=embedder, coalesce=0.01):
+            assert fresh.wait_indexed(saved, timeout=10).outcome == "indexed"
+        (current,) = fresh.index_status().tables
+        assert (
+            current.pending == 0 and current.indexed_through == current.sequence == saved.sequence
+        )
+        assert search() == [(first.row_id, 2)] and fresh.verify().ok
+        assert (
+            messages.update(first.row_id, {"body": "mallow"}, if_version=1, operation_id=operation)
+            == saved
+        )
+
+
 def test_worker_does_not_publish_a_deleted_row(tmp_path):
     """The provider holds neither the shelf mutex nor the writer during its wait."""
     shelf, _ = make_shelf(tmp_path)
