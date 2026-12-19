@@ -427,6 +427,66 @@
       "with": "            raise ConsumerError(\"donor-view-changed\", stage=\"index\")"
     }
   },
+  "pytest:project/tests/test_lifecycle.py::test_a_fresh_owner_resolves_the_one_seal_snapshot": {
+    "command": "./bin/test -n 0 'project/tests/test_lifecycle.py::test_a_fresh_owner_resolves_the_one_seal_snapshot' -q --tb=short",
+    "defect": "Discard the pending request after seeing commitment but before publishing the seal.",
+    "expect": "fresh writer admitted over committed snapshot",
+    "plant": {
+      "path": "project/biblios/seal.py",
+      "replace": "                cleanup.resume(shelf)\n                if (",
+      "with": "                _clear(root)\n                return\n                if ("
+    }
+  },
+  "pytest:project/tests/test_lifecycle.py::test_known_snapshot_rejection_preserves_the_dynamic_shelf": {
+    "command": "./bin/test -n 0 'project/tests/test_lifecycle.py::test_known_snapshot_rejection_preserves_the_dynamic_shelf' -q --tb=short",
+    "defect": "Leave the intent on disk after a proven no-effect refusal.",
+    "expect": "rejection left a seal pending",
+    "plant": {
+      "path": "project/biblios/seal.py",
+      "replace": "                _require_abort(shelf, request, outcome.state)\n                _clear(root)",
+      "with": "                _require_abort(shelf, request, outcome.state)"
+    }
+  },
+  "pytest:project/tests/test_lifecycle.py::test_pending_seal_fences_bindings_and_refuses_changed_evidence": {
+    "command": "./bin/test -n 0 'project/tests/test_lifecycle.py::test_pending_seal_fences_bindings_and_refuses_changed_evidence' -q --tb=short",
+    "defect": "Publish the manifest over a digest mismatch and defer detection to verification.",
+    "expect": "published a changed seal",
+    "plant": {
+      "path": "project/biblios/seal.py",
+      "replace": "elif existing != record:",
+      "with": "elif False:"
+    }
+  },
+  "pytest:project/tests/test_lifecycle.py::test_rejected_tags_do_not_retarget_after_competing_rename": {
+    "command": "./bin/test -n 0 'project/tests/test_lifecycle.py::test_rejected_tags_do_not_retarget_after_competing_rename' -q --tb=short",
+    "defect": "Leave metadata validation to the postcommit entry read.",
+    "expect": "invalid metadata committed before validation",
+    "plant": {
+      "path": "project/biblios/shelf.py",
+      "replace": "EntryMetadata.from_mapping(values)  # A read-time refusal would be after commit.",
+      "with": "pass"
+    }
+  },
+  "pytest:project/tests/test_lifecycle.py::test_tag_retry_follows_original_even_after_path_reuse": {
+    "command": "./bin/test -n 0 'project/tests/test_lifecycle.py::test_tag_retry_follows_original_even_after_path_reuse' -q --tb=short",
+    "defect": "Resolve the replay from the current path.",
+    "expect": "tag retry selected a replacement or rewrote later metadata",
+    "plant": {
+      "path": "project/biblios/shelf.py",
+      "replace": "return self.resolve(replayed.entry_id)",
+      "with": "return self.stat(path)"
+    }
+  },
+  "pytest:project/tests/test_lifecycle.py::test_unsubmitted_tag_retry_requires_the_same_target": {
+    "command": "./bin/test -n 0 'project/tests/test_lifecycle.py::test_unsubmitted_tag_retry_requires_the_same_target' -q --tb=short",
+    "defect": "Ignore a different fingerprint before dispatch.",
+    "expect": "unsubmitted retry tagged a replacement",
+    "plant": {
+      "path": "project/biblios/shelf.py",
+      "replace": "if prior is not None and prior != document:",
+      "with": "if False:"
+    }
+  },
   "pytest:project/tests/test_progress.py::test_a_named_pass_keeps_unrelated_yielded_work_visible": {
     "defect": "Persist only work requeued by this call in the lag count.",
     "expect": "a partial pass hid queued work",
@@ -471,6 +531,16 @@
       "path": "project/biblios/search.py",
       "replace": "            self._withhold(entry_id, verified)",
       "with": "            if verified != \"not-live\":\n                self._withhold(entry_id, verified)"
+    }
+  },
+  "pytest:project/tests/test_seal.py::test_a_failed_seal_leaves_a_usable_or_repairable_shelf": {
+    "command": "./bin/test -n 0 'project/tests/test_seal.py::test_a_failed_seal_leaves_a_usable_or_repairable_shelf' -q --tb=short",
+    "defect": "Keep the original handle writable after publication failure.",
+    "expect": "failed sealer admitted another mutation",
+    "plant": {
+      "path": "project/biblios/seal.py",
+      "replace": "            shelf.close()",
+      "with": "            pass"
     }
   },
   "pytest:project/tests/test_search.py::test_hits_carry_the_citation_and_read_follows_it_to_a_page": {

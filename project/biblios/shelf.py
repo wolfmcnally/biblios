@@ -25,7 +25,7 @@ import threading
 import unicodedata
 import uuid
 from collections.abc import Callable, Iterator, Sequence
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from dataclasses import asdict, dataclass, replace
 from datetime import UTC, datetime
 from functools import wraps
@@ -43,7 +43,6 @@ from castle.namespace import (
     NamespaceError,
     ReadRequest,
     ReadResult,
-    SnapshotRecord,
     create_namespace,
     execute_namespace,
     namespace_operation_target,
@@ -61,7 +60,7 @@ from palace.settings import initialize_store
 
 from biblios import cleanup
 from biblios.config import Settings
-from biblios.control import stage_text, sync_directory
+from biblios.control import ConsumerError, stage_text, sync_directory
 from biblios.entries import DIRECTORY_METADATA, Entry, EntryMetadata, path_of, view
 from biblios.errors import (
     BibliosError,
@@ -89,11 +88,33 @@ CHANGE_PAGE = 1000
 
 MANIFEST_NAME = "shelf.json"
 SEAL_NAME = "seal.json"
+SEAL_PENDING = ".seal-pending.json"
 CASTLE_DIR = "castle"
 NAMESPACE_DIR = "namespace"
 NAMESPACE_LOCK = "namespace.lock"
 MIRROR_DIR = "mirror"
 PALACE_DIR = "palace"
+
+
+def _seal_pending(root: Path) -> bool:
+    try:
+        (root / SEAL_PENDING).lstat()
+    except FileNotFoundError:
+        return False
+    return True
+
+
+def _publish_text(path: Path, text: str, token: str) -> None:
+    """Reuse only this publication's staging name after an interruption."""
+    staged = path.with_name(f".{path.name}.{token}.tmp")
+    cleanup._check_path(staged)
+    staged.unlink(missing_ok=True)
+    try:
+        stage_text(staged, text)
+        os.replace(staged, path)
+        sync_directory(path.parent)
+    finally:
+        staged.unlink(missing_ok=True)
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,13 +148,7 @@ class ShelfManifest:
 
     def write(self, path: Path) -> None:
         """Publish by rename, so a reader never sees a half-written manifest."""
-        staged = path.with_name(f".{path.name}.{_uuid()}.tmp")
-        try:
-            stage_text(staged, self.dumps())
-            os.replace(staged, path)
-            sync_directory(path.parent)
-        finally:
-            staged.unlink(missing_ok=True)
+        _publish_text(path, self.dumps(), _uuid())
 
     @classmethod
     def read(cls, path: Path) -> ShelfManifest:
@@ -429,7 +444,8 @@ class Shelf(TableAccess):
             request = ReadRequest(self._namespace_id, self._cas, at_revision, kind, args)
             return read_namespace(self._handle, request)
 
-    def _request_id(self, operation_id: str | None, operation: str, **request: Any) -> str:
+    @staticmethod
+    def _request_id(operation_id: str | None, operation: str, **request: Any) -> str:
         """The Castle operation id for one public request.
 
         It is derived from the caller's operation id and every semantic argument of the
@@ -452,17 +468,15 @@ class Shelf(TableAccess):
     def _replay_locked(self, request_id: str) -> Mutation | None:
         """Answer a retry through public interfaces only, before any admission work.
 
-        A request this release recorded is re-issued verbatim, so Castle's fingerprint
-        check and stored result answer it whatever paths changed since; a tampered
-        record fails that check and has no effect. An operation committed before the
-        record existed is answered from Castle's public result and its targeted
+        A recorded request is re-issued verbatim or, for tags, checked by fingerprint.
+        A tampered record fails that check and has no effect. An operation committed
+        before the record existed is answered from Castle's public result and its targeted
         operation read, which names the entry the operation acted on from Castle's own
         validated stored request (the new root of a copy, the root of a subtree removal),
         so the answer is exact for every kind this shelf issues, whatever paths changed
         since, and nothing is executed again. An operation with no such entry is
         ``replay-root-unresolved``.
         """
-        from biblios.control import ConsumerError
         from biblios.derived import VolatileStore
 
         self._refuse_if_sealed()
@@ -472,14 +486,20 @@ class Shelf(TableAccess):
             return Mutation(
                 request_id, result.kind, "", (), result.revision_before, result.revision_after, True
             )
-        if status.state != "committed" or status.result is None:
+        if status.state == "unknown":
             return None
-        volatile = VolatileStore(self.palace_store)
-        try:
+        if status.state == "rejected" and status.error_code:
+            raise NamespaceError(status.error_code, status.namespace_id, request_id)
+        if status.state != "committed" or status.result is None:
+            raise ConsumerError(
+                "namespace-storage-recovery-required", stage="curation", effect="recovery-required"
+            )
+        with closing(VolatileStore(self.palace_store)) as volatile:
             stored = volatile.stored_request(request_id)
-        finally:
-            volatile.close()
-        if stored is not None:
+        if status.result.kind == "set-metadata":
+            if stored is not None and stored != status.result.request_fingerprint:
+                raise ConsumerError("operation-conflict", stage="curation")
+        elif stored is not None:
             recorded = json.loads(stored)
             request = MutationRequest(
                 recorded["namespace_id"],
@@ -533,31 +553,31 @@ class Shelf(TableAccess):
             needs_live = kind == "duplicate"
             intents = creation_intents(kind, args, self._live() if needs_live else {})
 
-            # The exact request is recorded inside this mutex hold before Castle is
-            # called, so a retry re-issues it verbatim (decision 4, curation replay).
-            volatile = VolatileStore(self.palace_store)
-            volatile.record_request(
-                request.operation_id,
-                json.dumps(
-                    {
-                        "namespace_id": request.namespace_id,
-                        "expected_revision": request.expected_revision,
-                        "kind": request.kind,
-                        "args": request.args,
-                    },
-                    sort_keys=True,
-                ),
-            )
-            if intents:
-                # A creation's positive authority: the intent is written, inside this same
-                # mutex hold, before Castle is called; the grant only after it commits.
-                volatile.record_intents(request.operation_id, revision, list(intents))
-            try:
+            with closing(VolatileStore(self.palace_store)) as volatile:
+                if kind == "set-metadata" and operation_id is not None:
+                    # A later excision must scrub identifiers and metadata. A digest
+                    # alone still pins an interrupted dispatch to its exact predecessor.
+                    document = cleanup._fingerprint(request)
+                    prior = volatile.stored_request(operation_id)
+                    if prior is not None and prior != document:
+                        raise ConsumerError("operation-conflict", stage="curation")
+                else:
+                    document = json.dumps(
+                        {
+                            "namespace_id": request.namespace_id,
+                            "expected_revision": request.expected_revision,
+                            "kind": request.kind,
+                            "args": request.args,
+                        },
+                        sort_keys=True,
+                    )
+                volatile.record_request(request.operation_id, document)
+                if intents:
+                    # A creation's intent precedes dispatch. Only a commit gives a grant.
+                    volatile.record_intents(request.operation_id, revision, list(intents))
                 result = execute_namespace(self._handle, request, content or {})
                 if intents:
                     volatile.grant(request.operation_id, result)
-            finally:
-                volatile.close()
         return _mutation(result, args, replayed=False)
 
     def _record(self, path: str) -> EntryRecord:
@@ -577,11 +597,15 @@ class Shelf(TableAccess):
             raise BibliosError(f"not a directory: {'/'.join(components[:-1])!r}")
         return parent.entry_id, components[-1]
 
-    def _set_metadata(self, entry_id: str, metadata: EntryMetadata) -> Mutation:
+    def _set_metadata(
+        self, entry_id: str, metadata: EntryMetadata, *, operation_id: str | None = None
+    ) -> Mutation:
+        values = metadata.to_mapping()
+        EntryMetadata.from_mapping(values)  # A read-time refusal would be after commit.
         return self._mutate(
             "set-metadata",
-            {"entry_id": entry_id, "metadata": metadata.to_mapping()},
-            operation_id=None,
+            {"entry_id": entry_id, "metadata": values},
+            operation_id=operation_id,
         )
 
     def _subtree(self, entry_id: str, live: dict[str, EntryRecord]) -> list[str]:
@@ -796,20 +820,41 @@ class Shelf(TableAccess):
 
     @_serialized
     def set_tags(
-        self, path: str, tags: Sequence[str], dates: dict[str, str] | None = None
+        self,
+        path: str,
+        tags: Sequence[str],
+        dates: dict[str, str] | None = None,
+        *,
+        operation_id: str | None = None,
     ) -> Entry:
-        with self._mutex:
-            self._refuse_if_sealed()
-            record = self._record(path)
-            if record.kind != "file":
-                raise BibliosError(f"not a file: {path!r}")
-            metadata = EntryMetadata.from_mapping(record.metadata)
-            updated = replace(
-                metadata,
-                tags=tuple(tags),
-                dates=dict(metadata.dates if dates is None else dates),
+        """Replace tags and optionally dates. Exact retries return the original file's
+        current view, even if it moved. A retired operation cannot return a live file.
+        """
+        self._refuse_if_sealed()
+        tags = tuple(tags)
+        dates = None if dates is None else dict(dates)
+        request_id = None
+        if operation_id is not None:
+            request_id = self._request_id(
+                operation_id, "set-tags", path=_split(path), tags=tags, dates=dates
             )
-            self._set_metadata(record.entry_id, updated)
+            replayed = self._replay_locked(request_id)
+            if replayed is not None:
+                if replayed.redacted:
+                    raise ConsumerError(
+                        "namespace-operation-retired",
+                        stage="curation",
+                        effect="namespace-committed",
+                    )
+                if replayed.kind != "set-metadata":
+                    raise ConsumerError("operation-conflict", stage="curation")
+                return self.resolve(replayed.entry_id)
+        record = self._record(path)
+        if record.kind != "file":
+            raise BibliosError(f"not a file: {path!r}")
+        metadata = EntryMetadata.from_mapping(record.metadata)
+        updated = replace(metadata, tags=tags, dates=metadata.dates if dates is None else dates)
+        self._set_metadata(record.entry_id, updated, operation_id=request_id)
         return self.resolve(record.entry_id)
 
     def resolve(self, entry_id: str) -> Entry:
@@ -860,28 +905,14 @@ class Shelf(TableAccess):
 
     # ---- sealing plumbing ---------------------------------------------------------------
 
-    def _snapshot(self) -> tuple[SnapshotRecord, int]:
-        """Take a Castle namespace snapshot; the record and the revision it produced."""
-        with self._mutex:
-            self._refuse_if_sealed()
-            request = MutationRequest(
-                self._namespace_id,
-                self._cas,
-                self._read("info", {}).revision,
-                _uuid(),
-                "snapshot",
-                {"snapshot_id": _uuid()},
-            )
-            result = execute_namespace(self._handle, request, {})
-        assert result.snapshot is not None
-        return result.snapshot, result.revision_after
-
     def _reopen_readonly(self) -> None:
         """Release the writable handle and its exclusive lock; hold a shared reader."""
         self._handle.close()
         self._handle = open_namespace_readonly(
             self.namespace_root, self.castle_root, _session(self.root, create=False, read_only=True)
         )
+        if ShelfManifest.read(self.root / MANIFEST_NAME) != self.manifest:
+            raise BibliosError("shelf changed before the sealed reader opened")
 
     def seal(self) -> SealRecord:
         from biblios.seal import seal
@@ -1166,17 +1197,22 @@ def _open_existing(opener: Callable[..., NamespaceHandle], root: Path, session) 
 
 
 def open_shelf(root: Path) -> Shelf:
-    """Open an existing shelf; a sealed one opens read-only through Castle's read-only
-    handle; a manifest of another schema, or a sealed manifest without its record, is refused.
+    """Open an existing shelf. Resolve a pending local seal before admitting a caller.
+    A complete seal opens read-only. An unmarked, incomplete seal still requires repair.
 
     The mode is read before Castle's lock is held, so it is read again once the handle is
     open: a seal or unseal that landed in between changes the mode, and the handle opened
     for the old mode is closed and the open repeated rather than returned over the wrong
     artifact.
     """
+    from biblios.seal import recover_seal
+
     root = Path(root).resolve()
     for _attempt in range(3):
         manifest = ShelfManifest.read(root / MANIFEST_NAME)
+        if _seal_pending(root):
+            recover_seal(root)
+            continue
         cleanup.recover(root, manifest)
         if manifest.mode == "sealed":
             if not (root / SEAL_NAME).is_file():
@@ -1191,7 +1227,11 @@ def open_shelf(root: Path) -> Shelf:
             handle = _open_existing(open_namespace, root, _session(root, create=False))
         try:
             current = ShelfManifest.read(root / MANIFEST_NAME)
-            if current == manifest and (current.mode != "sealed" or (root / SEAL_NAME).is_file()):
+            if (
+                current == manifest
+                and not _seal_pending(root)
+                and (current.mode != "sealed" or (root / SEAL_NAME).is_file())
+            ):
                 shelf = Shelf(root, current, handle)
                 try:
                     cleanup.resume(shelf)

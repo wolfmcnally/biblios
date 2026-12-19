@@ -1,49 +1,52 @@
 """Seal a shelf into a static artifact, verify one, and unseal it again.
 
-A seal is one critical section under the shelf's handle lock and its step lock, which a
-running reconcile step holds for its whole run: the shelf must be dynamic,
-identity-checked, built and current (no entry pending, the watermark at the namespace
-revision); then a Castle namespace snapshot is taken, the watermark moves to the revision
-that snapshot produced, the Palace store is checkpointed and switched to the rollback
-journal so no ``-wal`` or ``-shm`` file exists or will be created by a reader, the manifest
-is published as sealed with the next generation, and ``seal.json`` is published last with
-the snapshot record, the sealed revision and the digests of the files a receiver must prove.
-A failure before the manifest is published restores the journal and the watermark; a failure
-between the two publications leaves a sealed manifest without a record, which ``open_shelf``
-refuses and ``unseal`` repairs; the open shelf is sealed from the manifest's publication
-either way, and drops its writable Castle handle for a read-only one, so it refuses every
-write and admits other readers.
+The Castle snapshot commits the seal. Under exclusive ownership a pending request
+fences admission until its outcome is known and the matching generation published.
+The record precedes the sealed manifest. A fresh owner can finish either publication
+without taking another snapshot. Completed artifacts still open read-only.
 """
 
 from __future__ import annotations
 
 import hashlib
-import os
+import json
 import sqlite3
 import uuid
 from dataclasses import asdict, dataclass, replace
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
-from castle.namespace import NamespaceError, SnapshotRecord, open_namespace
+from castle.namespace import (
+    MutationRequest,
+    MutationResult,
+    NamespaceError,
+    SnapshotRecord,
+    execute_namespace,
+    namespace_operation,
+    open_namespace,
+    recover_namespace,
+)
+from castle.store_state import StoreIdentity, read_store_identity
 
 from biblios import cleanup, row_index
-from biblios.control import stage_text, sync_directory
+from biblios.control import ConsumerError, durable_writes, save_checkpoint, sync_directory
 from biblios.errors import BibliosError, IndexLagError
 from biblios.progress import (
     diagnose,
     read_only_index,
-    read_watermark,
     store_built,
     write_watermark,
 )
 from biblios.shelf import (
     MANIFEST_NAME,
     SEAL_NAME,
+    SEAL_PENDING,
     Shelf,
     ShelfManifest,
+    _now,
     _open_existing,
+    _publish_text,
+    _seal_pending,
     _session,
     require_identity,
 )
@@ -129,8 +132,6 @@ class SealRecord:
     @classmethod
     def read(cls, path: Path) -> SealRecord:
         try:
-            import json
-
             return cls.from_mapping(json.loads(path.read_text()))
         except (OSError, ValueError, TypeError) as error:
             raise BibliosError(f"seal record unreadable: {path}: {error}") from error
@@ -141,6 +142,7 @@ def seal(shelf: Shelf) -> SealRecord:
     with shelf._mutex:
         if shelf.sealed:
             raise BibliosError(f"shelf {shelf.shelf_id} is already sealed")
+        shelf._refuse_if_sealed()
         require_identity(shelf)
         if shelf._row_lock.locked() or shelf._row_worker is not None:
             raise BibliosError("stop row indexing before sealing")
@@ -148,92 +150,248 @@ def seal(shelf: Shelf) -> SealRecord:
             raise IndexLagError("rows are pending; reconcile before sealing")
         if shelf.cleanup_status().pending:
             shelf.drain_cleanup()
-        if not store_built(shelf):
-            raise BibliosError("the index has never been built; reconcile before sealing")
-        # The explicit diagnosis is the one place readiness is evaluated anew.
-        status, _expected, _withheld = diagnose(shelf)
-        if errors := row_index.problems(shelf):
-            raise BibliosError(errors[0])
-        if status.pending:
-            raise IndexLagError(
-                f"the index lags: {status.pending} pending, revision {status.revision}, "
-                f"index at {status.searchable_revision}; reconcile before sealing"
-            )
-        if status.isolated:
-            raise BibliosError(
-                f"mirror-states-unsettled: {status.isolated} isolated mirror(s); repair or "
-                "update them before sealing"
-            )
-        staging = shelf.chunks_db.parent / "build-staging"
-        if staging.exists() and any(staging.iterdir()):
-            raise BibliosError("an interrupted Palace build is staged; reconcile before sealing")
-        # A step that already passed its own admission must finish before the transition;
-        # one admitted later reads the sealed mode under this lock and refuses.
+        _require_current(shelf)
+        if shelf._searches:
+            raise BibliosError("a search is running; seal after it returns")
         if not shelf._step_lock.acquire(blocking=False):
             raise BibliosError("a reconcile step is running; seal after it returns")
         try:
-            return _transition(shelf)
+            with cleanup.writer(shelf.root):
+                return _transition(shelf)
         finally:
             shelf._step_lock.release()
 
 
-def _transition(shelf: Shelf) -> SealRecord:
-    """The write half of a seal; the caller holds the handle mutex and the step lock."""
-    import json
+def _require_current(shelf: Shelf) -> None:
+    if not store_built(shelf):
+        raise BibliosError("the index has never been built; reconcile before sealing")
+    status, _expected, _withheld = diagnose(shelf)
+    if errors := row_index.problems(shelf):
+        raise BibliosError(errors[0])
+    if status.pending:
+        raise IndexLagError(
+            f"the index lags: {status.pending} pending, revision {status.revision}, "
+            f"index at {status.searchable_revision}; reconcile before sealing"
+        )
+    if status.isolated:
+        raise BibliosError(
+            f"mirror-states-unsettled: {status.isolated} isolated mirror(s); repair or "
+            "update them before sealing"
+        )
+    staging = shelf.chunks_db.parent / "build-staging"
+    if staging.exists() and any(staging.iterdir()):
+        raise BibliosError("an interrupted Palace build is staged; reconcile before sealing")
 
-    previous_watermark = read_watermark(shelf)
-    snapshot, sealed_revision = shelf._snapshot()
-    manifest_path = shelf.root / MANIFEST_NAME
-    record_path = shelf.root / SEAL_NAME
-    # An interrupted prior generation may have left its own unpublished files.
-    suffix = f".{uuid.uuid4()}.tmp"
-    staged_manifest = manifest_path.with_name(manifest_path.name + suffix)
-    staged_record = record_path.with_name(record_path.name + suffix)
+
+def _recovery() -> ConsumerError:
+    return ConsumerError("seal-recovery-required", stage="binding", effect="recovery-required")
+
+
+def _request(
+    manifest: ShelfManifest, namespace: str, cas: StoreIdentity, revision: int, snapshot: str
+) -> MutationRequest:
+    # Bind the operation ID to both the Castle request and the one generation promised.
+    if manifest.mode == "sealed":
+        manifest = replace(manifest, mode="dynamic", generation=manifest.generation - 1)
+    token = Shelf._request_id(
+        snapshot,
+        "seal",
+        manifest=asdict(manifest),
+        namespace=namespace,
+        cas=asdict(cas),
+        revision=revision,
+    )
+    return MutationRequest(namespace, cas, revision, token, "snapshot", {"snapshot_id": snapshot})
+
+
+def _clear(root: Path) -> None:
+    (root / SEAL_PENDING).unlink()
+    sync_directory(root)
+
+
+def _require_abort(shelf: Shelf, request: MutationRequest, state: str) -> None:
+    """Unknown alone is inconclusive. Prove the predecessor and snapshot absence."""
+    if (
+        state not in ("unknown", "rejected")
+        or shelf.sealed
+        or shelf.revision != request.expected_revision
+        or (shelf.root / SEAL_NAME).exists()
+    ):
+        raise _recovery()
     try:
-        write_watermark(shelf, sealed_revision)
+        shelf._read("inspect-snapshot", request.args)
+    except NamespaceError as error:
+        if error.code != "namespace-entry-missing":
+            raise
+    else:
+        raise _recovery()
+
+
+def _transition(shelf: Shelf) -> SealRecord:
+    """Write the intent before dispatch. Only Castle decides the outcome."""
+    root = shelf.root
+    if _seal_pending(root) or ShelfManifest.read(root / MANIFEST_NAME) != shelf.manifest:
+        raise _recovery()
+    for path in (root / SEAL_NAME, (root / SEAL_PENDING).with_suffix(".partial")):
+        cleanup._check_path(path)
+    if (root / SEAL_NAME).exists():
+        raise _recovery()
+    request = _request(
+        shelf.manifest, shelf._namespace_id, shelf._cas, shelf.revision, str(uuid.uuid4())
+    )
+    try:
+        save_checkpoint(
+            root / SEAL_PENDING,
+            {
+                "namespace": request.namespace_id,
+                "revision": request.expected_revision,
+                "operation": request.operation_id,
+                "snapshot": request.args["snapshot_id"],
+            },
+            stage="index",
+        )
+        try:
+            result = execute_namespace(shelf._handle, request, {})
+        except NamespaceError as error:
+            if error.effect == "none":
+                outcome = namespace_operation(shelf._handle, request.operation_id)
+                _require_abort(shelf, request, outcome.state)
+                _clear(root)
+            raise
+        record = _publish(shelf, request, result)
+        _clear(root)
+        shelf._reopen_readonly()
+        return record
+    except BaseException:
+        # No activity may escape on the old handle behind a committed snapshot.
+        if _seal_pending(root) or shelf.sealed:
+            shelf.close()
+        raise
+
+
+def recover_seal(root: Path) -> None:
+    """Only a new local writer may finish a pending seal. Never create a snapshot here."""
+    with cleanup.writer(root):
+        if not _seal_pending(root):
+            return
+        marker = root / SEAL_PENDING
+        cleanup._check_path(marker)
+        manifest = ShelfManifest.read(root / MANIFEST_NAME)
+        session = _session(root, create=False)
+        try:
+            doc = json.loads(marker.read_text())
+            if (
+                set(doc) != {"namespace", "revision", "operation", "snapshot"}
+                or type(doc["revision"]) is not int
+                or doc["revision"] < 0
+                or str(uuid.UUID(doc["snapshot"], version=4)) != doc["snapshot"]
+            ):
+                raise _recovery()
+            request = _request(
+                manifest,
+                doc["namespace"],
+                read_store_identity(session.cas_root),
+                doc["revision"],
+                doc["snapshot"],
+            )
+        except (OSError, TypeError, AttributeError, KeyError, ValueError) as error:
+            raise _recovery() from error
+        if request.operation_id != doc["operation"]:
+            raise _recovery()
+        try:
+            handle = _open_existing(open_namespace, root, session)
+        except NamespaceError as error:
+            if error.code != "namespace-storage-recovery-required":
+                raise
+            # Ordinary admission refuses prepared operations and unsettled receipts.
+            recovered = recover_namespace(session.namespace_root, session.cas_root, session, None)
+            if set(recovered.completed_operation_ids) - {request.operation_id}:
+                raise _recovery() from error
+            handle = _open_existing(open_namespace, root, session)
+        with handle:
+            shelf = Shelf(root, manifest, handle)
+            if (
+                shelf._namespace_id != request.namespace_id
+                or shelf._cas != request.expected_cas
+                or ShelfManifest.read(root / MANIFEST_NAME) != manifest
+            ):
+                raise _recovery()
+            outcome = namespace_operation(handle, request.operation_id)
+            if outcome.state == "committed" and outcome.result is not None:
+                cleanup.resume(shelf)
+                if (
+                    shelf._read("inspect-snapshot", request.args).snapshot
+                    != outcome.result.snapshot
+                ):
+                    raise _recovery()
+                require_identity(shelf)
+                _require_current(shelf)
+                _publish(shelf, request, outcome.result)
+                if not verify_seal(shelf).ok:
+                    raise _recovery()
+            else:
+                _require_abort(shelf, request, outcome.state)
+            _clear(root)
+
+
+def _publish(shelf: Shelf, request: MutationRequest, result: MutationResult) -> SealRecord:
+    snapshot = result.snapshot
+    if (
+        result.kind != "snapshot"
+        or result.request_fingerprint != cleanup._fingerprint(request)
+        or snapshot is None
+        or snapshot.snapshot_id != request.args["snapshot_id"]
+        or snapshot.captured_revision != request.expected_revision
+        or result.revision_after != shelf.revision
+        or result.revision_after != request.expected_revision + 1
+    ):
+        raise _recovery()
+    manifest = (
+        shelf.manifest
+        if shelf.sealed
+        else replace(shelf.manifest, mode="sealed", generation=shelf.manifest.generation + 1)
+    )
+    path = shelf.root / SEAL_NAME
+    cleanup._check_path(path)
+    existing = SealRecord.read(path) if path.exists() else None
+    if existing is None:
+        if shelf.sealed:
+            raise _recovery()
+        write_watermark(shelf, result.revision_after)
         for db in _stores(shelf.root):
             _set_journal(db, "delete")
-        manifest = replace(shelf.manifest, mode="sealed", generation=shelf.manifest.generation + 1)
-        stage_text(staged_manifest, manifest.dumps())
-        schema = _MANAGED_SEAL if manifest.schema == cleanup.MANAGED_SCHEMA else SEAL_SCHEMA
-        if shelf._table_store:
-            schema = _TABLE_SEAL
-        digests = {
-            name: _digest(staged_manifest if name == MANIFEST_NAME else shelf.root / name)
-            for name in _DIGESTS[schema]
-        }
-        record = SealRecord(
-            generation=manifest.generation,
-            sealed_at=datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z"),
-            snapshot=snapshot,
-            sealed_revision=sealed_revision,
-            digests=digests,
-            schema=schema,
+
+    schema = _MANAGED_SEAL if manifest.schema == cleanup.MANAGED_SCHEMA else SEAL_SCHEMA
+    if shelf._table_store:
+        schema = _TABLE_SEAL
+    digests = {
+        name: hashlib.sha256(manifest.dumps().encode()).hexdigest()
+        if name == MANIFEST_NAME
+        else _digest(shelf.root / name)
+        for name in _DIGESTS[schema]
+    }
+    record = SealRecord(
+        manifest.generation,
+        existing.sealed_at if existing else _now(),
+        snapshot,
+        result.revision_after,
+        digests,
+        schema,
+    )
+    if existing is None:
+        _publish_text(
+            path,
+            json.dumps(record.to_mapping(), indent=2, sort_keys=True) + "\n",
+            request.operation_id,
         )
-        stage_text(staged_record, json.dumps(record.to_mapping(), indent=2, sort_keys=True) + "\n")
-        os.replace(staged_manifest, manifest_path)
-    except BaseException:
-        # Nothing is published yet: restore the journal and the watermark and leave a
-        # dynamic shelf whose only trace of the attempt is one more Castle snapshot.
-        staged_manifest.unlink(missing_ok=True)
-        staged_record.unlink(missing_ok=True)
-        for db in _stores(shelf.root):
-            _set_journal(db, "wal")
-        write_watermark(shelf, previous_watermark)
-        raise
-    # The manifest is published: from here the open object is sealed too, whatever
-    # happens to the record. A failure publishing it leaves an incomplete seal that
-    # open_shelf refuses and unseal repairs once this object is closed.
-    shelf.manifest = manifest
-    try:
+    elif existing != record:
+        # Never replace the original proof with digests of changed bytes.
+        raise _recovery()
+    if not shelf.sealed:
+        _publish_text(shelf.root / MANIFEST_NAME, manifest.dumps(), request.operation_id)
+        shelf.manifest = manifest
+    else:
         sync_directory(shelf.root)
-        os.replace(staged_record, record_path)
-        sync_directory(shelf.root)
-    finally:
-        try:
-            staged_record.unlink(missing_ok=True)
-        finally:
-            shelf._reopen_readonly()
     return record
 
 
@@ -294,11 +452,15 @@ def verify_seal(shelf: Shelf) -> VerifyReport:
 def unseal(root: Path) -> Shelf:
     """Return a sealed (or incompletely sealed) shelf to dynamic and open it read-write."""
     root = Path(root).resolve()
+    if _seal_pending(root):
+        raise _recovery()
     manifest = ShelfManifest.read(root / MANIFEST_NAME)
     if manifest.mode != "sealed":
         raise BibliosError(f"shelf at {root} is not sealed")
     handle = _open_existing(open_namespace, root, _session(root, create=False))
     try:
+        if _seal_pending(root):
+            raise _recovery()
         if ShelfManifest.read(root / MANIFEST_NAME) != manifest:
             raise BibliosError("shelf changed before unseal")
         for db in _stores(root):
@@ -329,6 +491,7 @@ def _set_journal(db: Path, mode: str) -> None:
     """
     connection = sqlite3.connect(db, timeout=5.0, isolation_level=None)
     try:
+        durable_writes(connection)
         if mode == "delete":
             busy, _, _ = connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
             if busy:

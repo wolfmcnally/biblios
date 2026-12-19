@@ -106,52 +106,48 @@ def test_seal_is_refused_before_any_write_when_the_index_lags_or_the_stamp_disag
 def test_a_failed_seal_leaves_a_usable_or_repairable_shelf(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Failure mode: a mid-sequence failure leaves a shelf that neither opens nor unseals."""
-    shelf, settings = make_shelf(tmp_path)
+    """A caught publication error must not leave the caller free to edit the snapshot."""
     embedder = HashEmbedder()
-    with shelf:
-        shelf.add("notes.txt", NOTES.encode(), media_type="text/plain")
-        shelf.reconcile(settings, embedder=embedder)
-        watermark = read_watermark(shelf)
-        real_replace = os.replace
+    real_replace = os.replace
 
-        def failing_on(name: str):
-            def replace(src: object, dst: object) -> None:
-                if Path(str(dst)).name == name:
-                    raise OSError("disk went away")
-                real_replace(src, dst)
+    def failing_on(name: str):
+        def replace(src: object, dst: object) -> None:
+            if Path(str(dst)).name == name:
+                raise OSError("disk went away")
+            real_replace(src, dst)
 
-            return replace
+        return replace
 
-        # Before the manifest is published: the shelf stays dynamic and usable.
-        monkeypatch.setattr(os, "replace", failing_on(MANIFEST_NAME))
-        with pytest.raises(OSError, match="disk went away"):
-            seal(shelf)
-        monkeypatch.setattr(os, "replace", real_replace)
-        assert not shelf.sealed and _journal(shelf.chunks_db) == "wal"
-        assert read_watermark(shelf) == watermark and not (shelf.root / SEAL_NAME).exists()
-        assert not any(p.name.endswith(".tmp") for p in shelf.root.iterdir())
-        shelf.add("tide.txt", TIDE.encode(), media_type="text/plain")
-        shelf.reconcile(settings, embedder=embedder)
+    for name in (SEAL_NAME, MANIFEST_NAME):
+        shelf, settings = make_shelf(tmp_path / name)
+        root = shelf.root
+        with shelf:
+            shelf.add("notes.txt", NOTES.encode(), media_type="text/plain")
+            shelf.reconcile(settings, embedder=embedder)
+            revision = shelf.revision
+            with monkeypatch.context() as fault:
+                fault.setattr(os, "replace", failing_on(name))
+                with pytest.raises(OSError, match="disk went away"):
+                    seal(shelf)
+            for call in (
+                lambda: shelf.add("x.txt", b"x"),
+                lambda: shelf.reconcile(settings, embedder=embedder),
+                shelf.seal,
+            ):
+                try:
+                    call()
+                except BibliosError as error:
+                    assert "closed" in str(error)
+                else:
+                    raise AssertionError("failed sealer admitted another mutation")
+            assert not any(p.name.endswith(".tmp") for p in root.iterdir())
+            with open_shelf(root) as recovered:
+                assert recovered.sealed and verify_seal(recovered).ok
+                assert read_watermark(recovered) == recovered.revision == revision + 1
+                assert _journal(recovered.chunks_db) == "delete"
 
-        # Between the manifest and the record: an incomplete seal, refused and repairable.
-        monkeypatch.setattr(os, "replace", failing_on(SEAL_NAME))
-        with pytest.raises(OSError, match="disk went away"):
-            seal(shelf)
-        monkeypatch.setattr(os, "replace", real_replace)
-        # The open object is sealed from the manifest's publication, record or no record.
-        assert shelf.sealed, "the object is not sealed after its manifest was published"
-        for call in (
-            lambda: shelf.add("x.txt", b"x"),
-            lambda: shelf.reconcile(settings, embedder=embedder),
-        ):
-            with pytest.raises(SealedShelfError):
-                call()
-        with pytest.raises(BibliosError, match="already sealed"):
-            seal(shelf)
-        assert not verify_seal(shelf).ok
-    root = shelf.root
-    assert not (root / SEAL_NAME).exists()
+    # A legacy interruption left a sealed manifest without a record or recovery intent.
+    (root / SEAL_NAME).unlink()
     with pytest.raises(BibliosError, match="incomplete seal"):
         open_shelf(root)
     with unseal(root) as repaired:

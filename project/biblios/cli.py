@@ -77,7 +77,7 @@ def _parser() -> argparse.ArgumentParser:
         "tags",
         "set-tags",
     }
-    mutations = {"add", "mkdir", "update", "rename", "move", "copy", "remove", "grant"}
+    mutations = {"add", "mkdir", "update", "rename", "move", "copy", "remove", "grant", "set-tags"}
     for name, help_text in descriptions.items():
         command = commands.add_parser(name, help=help_text, description=help_text)
         command.add_argument(
@@ -218,6 +218,7 @@ def _invoke(args: argparse.Namespace, resources: ExitStack) -> Any:
                 args.path,
                 args.tag,
                 dates={} if args.clear_dates else None if args.date is None else dict(args.date),
+                **({"operation_id": args.operation_id} if args.operation_id is not None else {}),
             )
         case "cleanup-status":
             return shelf.cleanup_status()

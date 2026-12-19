@@ -28,7 +28,11 @@ The user chooses what belongs on a shelf. Use `snapshot_id` to follow a snapshot
 
 Replacing a source prevents new reads, searches and model attempts from using its old version. A writable local owner batches disposal, including obsolete generated mirrors. Independent edits and bytes still held by other entries or snapshots survive. Check `shelf.cleanup_status()` and call `shelf.drain_cleanup()` when disposal must finish now. An active reader or writer can delay cleanup. The old bytes can persist until a batch finishes. New indexing is separate.
 
-Replay the identical request and operation ID after an interruption. A retired request returns its original revision without the erased identities. Reopen under the same local ownership for recovery. Upgrade every client before the first change. Older clients refuse the managed shelf format. Backups and prior provider disclosures remain outside the shelf.
+Replay the identical request and operation ID after an interruption. A retired removal returns its original revision without the erased identities. Reopen under the same local ownership for recovery. Upgrade every client before the first change. Older clients refuse the managed shelf format. Backups and prior provider disclosures remain outside the shelf.
+
+To retry a tag edit safely, pass an operation key on the first call and repeat the same arguments, including dates. For example, `shelf.set_tags("note.txt", ["reviewed"], operation_id=key)` returns the original file's current entry on replay. If the operation was retired, the call refuses. A new key or different arguments start a new edit.
+
+One folder import, subtree copy or subtree removal has one namespace outcome. Separate operations have independent outcomes. A failed row write cannot roll back an earlier write, and reconciliation can finish some entries while others remain pending. A stack provides search across shelves only.
 
 ## Live tables
 
@@ -88,7 +92,7 @@ A shelf's index is either a sealed static artifact opened read-only, or a live o
 
 ### Seal a shelf
 
-Run `reconcile` first and stop the row worker. Calling `seal` drains pending cleanup and requires a current index. It refuses an unbuilt store, a different embedding identity, an active reconciliation or an isolated mirror. For `mirror-states-unsettled`, repair or update the affected mirror before sealing.
+Run `reconcile` first, stop the row worker and let active searches finish. Calling `seal` drains pending cleanup and requires a current index. It refuses an unbuilt store, a different embedding identity, an active reconciliation or an isolated mirror. For `mirror-states-unsettled`, repair or update the affected mirror before sealing.
 
 Sealing takes a Castle namespace snapshot and checkpoints the Palace index. The sealed index needs no SQLite write-ahead log or shared-memory side files. The shelf refuses changes and reconciliation while sealed. Readers can open it at the same time.
 
@@ -100,11 +104,15 @@ Copy the whole closed directory. Use the same Python minor version on both machi
 
 Call `verify_seal` on the copy and inspect the result before use. Verification checks the recorded digests, snapshot and revision. Protect the record against substitution. While sealed, a copy at a new path supports direct reads, file downloads, search and stacks.
 
+### Recover an interrupted seal
+
+Keep the entire directory together. Close the failed handle and make sure the old writer has stopped. Reopen the original directory with `open_shelf` under local write ownership. A pending seal prevents competing changes. If Castle committed the snapshot, Biblios finishes the same generation without taking another snapshot. Check `shelf.sealed` and `shelf.verify_seal().ok` before copying it. If the snapshot was rejected or never submitted, the shelf remains dynamic and you can try again.
+
+If recovery refuses, keep the pending record and check the storage, permissions and original layout. Escalate conflicting evidence to the storage owner. Older releases can leave a sealed manifest without a seal record or pending request. Only that legacy case needs `unseal` to repair an interrupted seal.
+
 ### Return to editing
 
 Use `unseal` at the original location to resume writes. Unsealing a relocated copy permits direct reads but can withhold search results. Changes to the index can fail with `index-root-moved` because Palace records the original absolute mirror path. Use the original layout for edits or prepare a separate index in the new location.
-
-If sealing stops before publishing the manifest, the shelf remains writable. An interruption after publishing it can leave a sealed manifest without a seal record. In that case `open_shelf` refuses the shelf. Keep the entire directory together and use `unseal` to recover.
 
 ```admonish info title="No security of its own"
 A shelf has no encryption, authentication, authorization, tenancy or audit. Anything that must be protected is protected by the application around the shelf.

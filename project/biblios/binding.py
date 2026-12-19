@@ -23,7 +23,7 @@ from castle.store_state import StoreIdentity
 from palace.index.s3vectors import BACKEND_SQLITE_VEC, load_vector_backend_config
 
 from biblios.control import ConsumerError, ShelfView
-from biblios.shelf import MANIFEST_NAME, Shelf, ShelfManifest
+from biblios.shelf import MANIFEST_NAME, Shelf, ShelfManifest, _seal_pending
 
 if TYPE_CHECKING:
     from biblios.consumer import BoundShelf
@@ -149,6 +149,10 @@ def validate_handle(binding: ShelfBinding, handle: NamespaceHandle) -> ShelfView
             raise ConsumerError("binding-mismatch", stage="binding")
         info = handle.info()
         manifest = ShelfManifest.read(binding.root / MANIFEST_NAME)
+        if _seal_pending(binding.root):
+            raise ConsumerError(
+                "seal-recovery-required", stage="binding", effect="recovery-required"
+            )
         if (
             info.namespace_id != binding.namespace_id
             or info.cas != binding.expected_cas

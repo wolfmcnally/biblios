@@ -1552,26 +1552,22 @@ families:
   - project/tests/test_stack.py
   - project/tests/support.py
   tier: changed
-- id: shelf-seal
-  kind: pytest
-  selectors:
-  - project/tests/test_seal.py
-  source_paths:
-  - project/biblios/**
-  - project/pyproject.toml
-  - project/tests/test_seal.py
+- admission: 'Third product phase: the static artifact is the shelf''s second form.'
+  contract: A seal requires a current dynamic shelf. Its Castle snapshot commits the
+    transition. Publish the record and then the sealed manifest. A caught publication
+    failure closes the old writer and an incomplete legacy seal remains repairable.
+    A sealed shelf refuses writes and admits shared readers. A portable copy verifies
+    and serves citations without writes. Unseal restores dynamic mode.
   covers:
   - project/biblios/**
   - project/pyproject.toml
   - project/tests/test_seal.py
-  contract: A seal refuses before any write unless the shelf is dynamic, identity-checked,
-    built and current; it takes a Castle snapshot, moves the watermark, puts the store
-    on the rollback journal with no sidecars, publishes the manifest and then the
-    record; a failure leaves a usable or repairable shelf; a sealed shelf refuses
-    every write on the original handle and on a reopened one while admitting readers;
-    a copy placed anywhere verifies, searches and serves citations without writing;
-    unseal restores dynamic mode and a moved copy is rebuilt.
-  risk_class: product-contract
+  flake_rate: 0
+  id: shelf-seal
+  kind: pytest
+  nearest_overlap: shelf-verify proves the derived layers' integrity on a dynamic
+    shelf; shelf-index-progress proves the lag the seal refuses; this family proves
+    the transition and the artifact.
   oracle: 'Over a temporary shelf and copies of it with the deterministic embedder:
     refusals on an unbuilt store, a lagging index, from inside a running step and
     on a disagreeing stamp with unchanged bytes; fault injection on the manifest and
@@ -1579,13 +1575,15 @@ families:
     Biblios and Castle, a second reader, tampered digests; search, read, download
     and a stack over the copy with an unchanged listing; unseal and the rebuild of
     a moved store.'
-  admission: 'Third product phase: the static artifact is the shelf''s second form.'
-  nearest_overlap: shelf-verify proves the derived layers' integrity on a dynamic
-    shelf; shelf-index-progress proves the lag the seal refuses; this family proves
-    the transition and the artifact.
-  tier: changed
-  flake_rate: 0.0
   replacement_lineage: []
+  risk_class: product-contract
+  selectors:
+  - project/tests/test_seal.py
+  source_paths:
+  - project/biblios/**
+  - project/pyproject.toml
+  - project/tests/test_seal.py
+  tier: changed
 - id: aws-qualification-runner
   kind: pytest
   selectors:
@@ -2605,6 +2603,36 @@ families:
   - project/biblios/**
   - project/tests/test_tables.py
   - project/tests/consumer_fixtures.py
+  - project/tests/support.py
+  - project/pyproject.toml
+  - project/uv.lock
+  tier: changed
+- admission: Child processes stop at specific dispatch, receipt and publication boundaries.
+    Recovery and rejection controls use disposable shelves with no provider traffic.
+  contract: Interrupted tag edits and sealing preserve the authority of the original
+    namespace request. A fresh owner cannot commit the same operation twice or redirect
+    it to a new target.
+  covers:
+  - project/biblios/**
+  - project/tests/test_lifecycle.py
+  - project/tests/support.py
+  - project/pyproject.toml
+  - project/uv.lock
+  flake_rate: 0
+  id: directory-write-recovery
+  kind: pytest
+  nearest_overlap: Shelf curation checks path changes on completed requests. Shelf
+    seal checks publication exceptions and portability. These cases retain no writer
+    process and challenge fresh admission with competing edits or changed evidence.
+  oracle: Compare original entry identities, revisions, seal generations, snapshot
+    records and binding refusals through independent lifetimes on actual local storage.
+  replacement_lineage: []
+  risk_class: product-contract
+  selectors:
+  - project/tests/test_lifecycle.py
+  source_paths:
+  - project/biblios/**
+  - project/tests/test_lifecycle.py
   - project/tests/support.py
   - project/pyproject.toml
   - project/uv.lock

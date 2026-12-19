@@ -546,7 +546,7 @@ class VolatileStore:
         return granted
 
     def record_request(self, operation_id: str, document: str) -> None:
-        """The exact canonical request a curation call sends, before it sends it."""
+        """Record a canonical request or its frozen fingerprint before dispatch."""
         with transaction(self.conn):
             self.conn.execute(
                 "INSERT OR REPLACE INTO curation_requests VALUES (?, ?)", (operation_id, document)

@@ -93,7 +93,7 @@ Every command requires `--shelf DIRECTORY`. Namespace paths refer to entries ins
 | `ls [PATH]` | List a directory, defaulting to the root. |
 | `stat PATH` | Read a live entry. |
 | `tags PATH` | Read its tags. |
-| `set-tags PATH [--tag TAG] [--date NAME=VALUE \| --clear-dates]` | Replace tags; omit date options to preserve dates, use repeated `--date` to replace them, or `--clear-dates` to remove all dates. |
+| `set-tags PATH [--tag TAG] [--date NAME=VALUE \| --clear-dates] [--operation-id ID]` | Replace tags. Omit date options to preserve dates, repeat `--date` to replace them, or use `--clear-dates` to remove all dates. |
 | `reconcile --config FILE --config-root ROOT` | Bring mirrors and index current with progress; optional repeated `--entry ENTRY_ID` after editing a mirror, and `--sweep` to find unobserved mirror edits. |
 | `grant PATH` | Give a never-converted entry its first mirror at the next reconcile. |
 | `status` | Report index lag, revisions and maintained counts. |
@@ -104,9 +104,13 @@ Every command requires `--shelf DIRECTORY`. Namespace paths refer to entries ins
 | `verify` | Check the shelf, including its seal when present. |
 | `seal` | Make a current, indexed shelf read-only and portable. |
 | `verify-seal` | Check the recorded sealed digests. |
-| `unseal` | Return to dynamic mode; also repair an incomplete seal publication. |
+| `unseal` | Return to dynamic mode or repair an incomplete legacy seal. |
 
-`add`, `mkdir`, `update`, `rename`, `move`, `copy`, `remove` and `grant` accept `--operation-id ID`, forwarded unchanged to the library for idempotent retries. Other commands do not add their own retry mechanism. Use each command's `--help` for its argument grammar.
+`add`, `mkdir`, `update`, `rename`, `move`, `copy`, `remove`, `set-tags` and `grant` accept `--operation-id ID`. Save the ID and repeat the exact command to recover a lost reply. A keyed `set-tags` retry returns the original file's current entry after a move or later edit. It refuses a retired request or a conflict. Without the key, each call edits the file currently at the path.
+
+If an interrupted tag write reports `namespace-storage-recovery-required`, preserve the directory. The storage owner must finish Castle's ordinary namespace recovery under exclusive ownership before you retry the command.
+
+After an interrupted `seal`, stop the original writer and run `verify-seal` on the original directory with local write access. See [Recover an interrupted seal](shelves_and_stacks.md#recover-an-interrupted-seal) before publishing or resuming edits.
 
 ## Tables in a shelf
 
