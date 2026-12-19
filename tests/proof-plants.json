@@ -1752,6 +1752,16 @@
       "with": "        return job, 1, len(parts)"
     }
   },
+  "pytest:project/tests/test_tables.py::test_only_undiscovered_erasure_preserves_the_vector_feed": {
+    "command": "./bin/test -n 0 'project/tests/test_tables.py::test_only_undiscovered_erasure_preserves_the_vector_feed' -q --tb=short",
+    "defect": "Compact the index unconditionally after erasing a new undiscovered row.",
+    "expect": "unused row reset the vector feed",
+    "plant": {
+      "path": "project/biblios/cleanup.py",
+      "replace": "        if fresh is None or not row_index.undiscovered(shelf, fresh):",
+      "with": "        if True:"
+    }
+  },
   "pytest:project/tests/test_tables.py::test_pending_attachment_release_blocks_access_until_recovered": {
     "command": "./bin/test -n 0 'project/tests/test_tables.py::test_pending_attachment_release_blocks_access_until_recovered' -q --tb=short",
     "defect": "Resume service after a conflicting attachment disposal.",

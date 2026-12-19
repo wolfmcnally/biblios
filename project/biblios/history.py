@@ -49,6 +49,7 @@ from biblios.control import (
     sync_directory,
     write_database,
 )
+from biblios.progress import indexed_path_exists
 
 if TYPE_CHECKING:
     from biblios.consumer import BoundShelf
@@ -1030,14 +1031,7 @@ def _retire_index(binding: ShelfBinding, files, *, tables=(), rows=()) -> None:
                     path_str=path,
                 )
             compact_index(conn=connection)
-            if any(
-                connection.execute(
-                    "SELECT 1 FROM files WHERE path=? UNION ALL "
-                    "SELECT 1 FROM chunks WHERE path=? LIMIT 1",
-                    (path, path),
-                ).fetchone()
-                for path in paths
-            ):
+            if any(indexed_path_exists(connection, path) for path in paths):
                 raise ConsumerError(
                     "index-disposal-incomplete", stage="history", effect="recovery-required"
                 )

@@ -1013,7 +1013,7 @@ def _erasure(shelf: Shelf):
     return None
 
 
-def _finish_erasure(shelf: Shelf, intent) -> None:
+def _finish_erasure(shelf: Shelf, intent, fresh: source.Row | None = None) -> None:
     """The source receipt and release list, never the preview, grant disposal."""
     from biblios import history, row_index
 
@@ -1027,7 +1027,9 @@ def _finish_erasure(shelf: Shelf, intent) -> None:
             _batch(shelf, None, files=files, token=token)
             if source.released_files(shelf._handle, op):
                 raise _recovery()
-        history._retire_index(shelf.local_binding(), [], rows=[row_index.path(tid, key)])
+        # On recovery, even an empty path could still require compaction.
+        if fresh is None or not row_index.undiscovered(shelf, fresh):
+            history._retire_index(shelf.local_binding(), [], rows=[row_index.path(tid, key)])
         (shelf.palace_store / "consumer-readable.json").unlink(missing_ok=True)
         sync_directory(shelf.palace_store)
     with ledger(shelf.root, write=True) as db:
@@ -1054,7 +1056,7 @@ def erase_row(shelf: Shelf, request: source.RowWrite) -> source.RowReceipt:
             db.execute("INSERT INTO row_erase VALUES(?,?,?,?)", intent)
         try:
             result = source.write(shelf._handle, request)
-            _finish_erasure(shelf, intent)
+            _finish_erasure(shelf, intent, row)
             return result
         except BaseException as error:
             if (

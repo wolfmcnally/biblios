@@ -200,6 +200,49 @@ def test_erase_recovers_last_links_and_discards_the_projection(tmp_path, monkeyp
         ), "recovery left excised data or lost an independent owner"
 
 
+def test_only_undiscovered_erasure_preserves_the_vector_feed(tmp_path, monkeypatch):
+    """No attachment or job ever existed for the new row. A withdrawn hit is different."""
+    from biblios import BoundShelf
+
+    shelf, settings = make_shelf(tmp_path)
+    with shelf:
+        table = _messages(shelf)
+        old = table.insert({"body": "bilberrypayload"})
+        embedder = HashEmbedder()
+        shelf.reconcile(settings, embedder=embedder)
+        assert shelf.wait_indexed(old).outcome == "indexed"
+        owner = BoundShelf(shelf.local_binding(), shelf)
+        epoch = owner.enable_vector_feed().epoch
+        assert epoch
+        calls = len(embedder.calls)
+
+        # Keep background cleanup from reclaiming the withdrawn row before erasure.
+        monkeypatch.setattr(cleanup, "wake", lambda shelf: None)
+        new = table.insert({"body": "lingonberrypayload"})
+        assert not table.get(new.row_id).attachments and len(embedder.calls) == calls
+        with cleanup.ledger(shelf.root) as db:
+            current = row_index.source.get_table(shelf._handle, table.table_id)
+            assert row_index._through(db, current) < new.sequence
+            assert not row_index._record(db, table.table_id, row_index.source.row_key(new.row_id))
+        erased = table.delete(new.row_id, if_version=1)
+        assert shelf.row_operation(erased.operation_id).redacted
+        assert owner.vector_status().epoch == epoch, "unused row reset the vector feed"
+        assert not _contains(shelf.root, b"lingonberrypayload", new.row_id.encode())
+
+        edited = table.update(old.row_id, {"body": "huckleberrypayload"}, if_version=1)
+        assert shelf.wait_indexed(edited).outcome == "pending"
+        assert not shelf.search(
+            "bilberrypayload", embedder=embedder, reranker=OverlapReranker(), include_rows=True
+        ).hits
+        table.delete(old.row_id, if_version=edited.version)
+        assert owner.vector_status().epoch != epoch
+    with open_shelf(shelf.root) as fresh:
+        assert not _contains(
+            fresh.root, b"bilberrypayload", b"huckleberrypayload", old.row_id.encode()
+        )
+        assert fresh.verify().ok
+
+
 def test_selected_values_only_in_embedding_and_one_union_rerank(tmp_path):
     """One mixed rank pass. The file-only route must not disclose the row to its scorer."""
     (first, second), settings = make_shelves(tmp_path, ["one", "two"])

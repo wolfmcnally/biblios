@@ -30,7 +30,7 @@ from palace.writer_lock import WriterLockTimeout, writer_lock
 
 from biblios import cleanup
 from biblios.control import CallControl, ConsumerError, provider_outcome
-from biblios.progress import EMBED_SLICE, read_only_index, store_built
+from biblios.progress import EMBED_SLICE, indexed_path_exists, read_only_index, store_built
 
 if TYPE_CHECKING:
     from biblios.shelf import Shelf
@@ -466,6 +466,24 @@ def _proof(identity, plan, vectors) -> str:
     )
 
 
+def undiscovered(shelf: Shelf, row: source.Row) -> bool:
+    """Only under uninterrupted source and index custody, with the original row.
+
+    The cursor must predate this insertion. Every dispatch first saves a job,
+    which survives all later versions until disposal. Absence from search
+    alone cannot rule out a projection awaiting compaction.
+    """
+    if row.version != 1 or row.attachments or not shelf.chunks_db.is_file():
+        return False
+    table = source.get_table(shelf._handle, row.table_id)
+    key = source.row_key(row.row_id)
+    with cleanup.ledger(shelf.root) as db:
+        if _through(db, table) >= row.sequence or _record(db, table.table_id, key):
+            return False
+    with read_only_index(shelf.chunks_db) as conn:
+        return not indexed_path_exists(conn, path(table.table_id, key))
+
+
 def _confirmed(conn, identity, job: _Job, plan) -> bool:
     """Compare against exact current membership in one local read snapshot.
 
@@ -475,10 +493,7 @@ def _confirmed(conn, identity, job: _Job, plan) -> bool:
     from biblios.core import _text_digest
 
     if plan is None:
-        return (
-            not conn.execute("SELECT 1 FROM files WHERE path=?", (job.path,)).fetchone()
-            and not conn.execute("SELECT 1 FROM chunks WHERE path=?", (job.path,)).fetchone()
-        )
+        return not indexed_path_exists(conn, job.path)
     if not job.proof or conn.execute(
         "SELECT watch_root,kind,file_hash FROM files WHERE path=?", (job.path,)
     ).fetchall() != [(plan.watch_root, "text", plan.file_row.file_hash)]:

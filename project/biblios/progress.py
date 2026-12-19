@@ -137,6 +137,17 @@ def read_only_index(db: Path) -> Iterator[sqlite3.Connection]:
         yield connection
 
 
+def indexed_path_exists(conn: sqlite3.Connection, path: str) -> bool:
+    """Either table can hold material for a path that no longer serves hits."""
+    return (
+        conn.execute(
+            "SELECT 1 FROM files WHERE path=? UNION ALL SELECT 1 FROM chunks WHERE path=? LIMIT 1",
+            (path, path),
+        ).fetchone()
+        is not None
+    )
+
+
 def recorded_identity_incomplete(db: Path) -> bool:
     """A database whose four identity axes are not all recorded was left by an interrupted
     bootstrap: Palace stamps them row by row outside a transaction, so a reader or a crash
