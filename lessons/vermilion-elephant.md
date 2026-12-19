@@ -9,6 +9,8 @@ source: kickoff
 occurrences:
   - date: 2026-12-18
     ref: "Terminal search correction for 1.0.1, single-shelf query"
+  - date: 2026-12-19
+    ref: "An empty home exposed five observation tests that supplied only the embedder. The default ranker tried to fetch its model until the connection guard refused. Supplying both deterministic providers kept a fresh model directory empty."
 ---
 
 The first CLI test substituted the embedder factory used for a stack. A single shelf constructed its provider from a separate import. The suite permits loopback, so a local Ollama service could answer the synthetic query and let the test pass. An isolated console run blocked the lookup and exposed the difference.

@@ -1643,6 +1643,56 @@
       "with": "            pass"
     }
   },
+  "pytest:project/tests/test_read_observations.py::test_a_report_the_write_side_disproves_or_that_is_stale_changes_nothing[disproved]": {
+    "command": "./bin/test -n 0 'project/tests/test_read_observations.py::test_a_report_the_write_side_disproves_or_that_is_stale_changes_nothing[disproved]' -q --tb=short",
+    "defect": "Treat every current report as proof of damage without checking the healthy rows.",
+    "expect": "isolated:served-rows-damaged",
+    "plant": {
+      "path": "project/biblios/core.py",
+      "replace": "            if served and self._accepted_rows_match(item.entry_id, stage):",
+      "with": "            if False:"
+    }
+  },
+  "pytest:project/tests/test_read_observations.py::test_a_report_the_write_side_disproves_or_that_is_stale_changes_nothing[stale]": {
+    "command": "./bin/test -n 0 'project/tests/test_read_observations.py::test_a_report_the_write_side_disproves_or_that_is_stale_changes_nothing[stale]' -q --tb=short",
+    "defect": "Trust the report unconditionally by omitting both the sequence and row comparisons.",
+    "expect": "isolated:served-rows-damaged",
+    "plant": {
+      "path": "project/biblios/core.py",
+      "replace": "                or record.served_seq != item.served_seq\n                or record.served_seq % 2\n            ):\n                continue  # stale: the entry changed since the read, or is not served\n            stage = _accepted_stage(self.derived, record)\n            if stage is None or stage.entry.chunk_root_sha256 is None:\n                continue  # nothing this call can prove against; a reader withholds it\n            try:\n                served = self._served_as(item.entry_id, stage)\n            except PalaceIndexError as error:\n                # Not proof of damage, and not a disproof: the entry's outcome says the\n                # check could not run, with Palace's refusal (and its trace) as the cause.\n                self.unverified[item.entry_id] = error\n                continue\n            if served and self._accepted_rows_match(item.entry_id, stage):",
+      "with": "                or record.served_seq % 2\n            ):\n                continue  # stale: the entry changed since the read, or is not served\n            stage = _accepted_stage(self.derived, record)\n            if stage is None or stage.entry.chunk_root_sha256 is None:\n                continue  # nothing this call can prove against; a reader withholds it\n            try:\n                served = self._served_as(item.entry_id, stage)\n            except PalaceIndexError as error:\n                # Not proof of damage, and not a disproof: the entry's outcome says the\n                # check could not run, with Palace's refusal (and its trace) as the cause.\n                self.unverified[item.entry_id] = error\n                continue\n            if False:"
+    }
+  },
+  "pytest:project/tests/test_read_observations.py::test_a_withheld_mismatch_is_reported_and_marked_only_by_a_writable_binding": {
+    "command": "./bin/test -n 0 'project/tests/test_read_observations.py::test_a_withheld_mismatch_is_reported_and_marked_only_by_a_writable_binding' -q --tb=short",
+    "defect": "Drop the mismatch report from the plain search result.",
+    "expect": "assert () == (ReadObservat",
+    "plant": {
+      "path": "project/biblios/search.py",
+      "replace": "        observations=served.observations(),",
+      "with": "        observations=(),"
+    }
+  },
+  "pytest:project/tests/test_read_observations.py::test_an_old_report_never_acts_on_a_later_serving_sequence": {
+    "command": "./bin/test -n 0 'project/tests/test_read_observations.py::test_an_old_report_never_acts_on_a_later_serving_sequence' -q --tb=short",
+    "defect": "Apply the old report to the later damaged entry by ignoring its sequence.",
+    "expect": "assert 'served-rows-damaged' == 'accepted'",
+    "plant": {
+      "path": "project/biblios/core.py",
+      "replace": "                or record.served_seq != item.served_seq",
+      "with": "                or False"
+    }
+  },
+  "pytest:project/tests/test_read_observations.py::test_proven_damage_isolates_the_entry_until_a_request_names_it": {
+    "command": "./bin/test -n 0 'project/tests/test_read_observations.py::test_proven_damage_isolates_the_entry_until_a_request_names_it' -q --tb=short",
+    "defect": "Trust the index alone and ignore the damaged per-hit record.",
+    "expect": "assert 'searchable' == 'isolated:served-rows-damaged'",
+    "plant": {
+      "path": "project/biblios/core.py",
+      "replace": "            if served and self._accepted_rows_match(item.entry_id, stage):",
+      "with": "            if served:"
+    }
+  },
   "pytest:project/tests/test_reconcile.py::test_curate_reconcile_search_follows_the_phase_scenario": {
     "command": "./bin/test -n 0 'project/tests/test_reconcile.py::test_curate_reconcile_search_follows_the_phase_scenario' -q --tb=short",
     "defect": "Suppress the diagnostic for a lagging index after a logical deletion.",

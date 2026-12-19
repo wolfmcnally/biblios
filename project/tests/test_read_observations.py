@@ -35,6 +35,10 @@ def shelf(tmp_path: Path):
         yield shelf, settings, embedder, entry_id
 
 
+def _search(shelf, embedder):
+    return shelf.search("lighthouse", embedder=embedder, reranker=OverlapReranker(), limit=10)
+
+
 def _bring(shelf, settings, embedder, entry_ids=None, observations=()):
     return bring_current(
         BoundShelf(shelf.local_binding(), shelf),
@@ -79,7 +83,7 @@ def test_a_withheld_mismatch_is_reported_and_marked_only_by_a_writable_binding(s
     shelf, settings, embedder, entry_id = shelf
     _damage_accepted_row(shelf, entry_id)
     seq = _served_seq(shelf, entry_id)
-    plain = shelf.search("lighthouse", embedder=embedder, limit=10)
+    plain = _search(shelf, embedder)
     assert plain.observations == (ReadObservation(entry_id, "rows-mismatch", seq),)
     bound = BoundShelf(shelf.local_binding(), shelf)
     assert not entry_status(bound, entry_id).dirty  # the plain search persisted nothing
@@ -95,7 +99,7 @@ def test_proven_damage_isolates_the_entry_until_a_request_names_it(shelf):
     accepted stage."""
     shelf, settings, embedder, entry_id = shelf
     _damage_accepted_row(shelf, entry_id)
-    [observed] = shelf.search("lighthouse", embedder=embedder, limit=10).observations
+    [observed] = _search(shelf, embedder).observations
     calls = len(embedder.calls)
     result = _bring(shelf, settings, embedder, observations=[observed])
     assert result.outcome(entry_id).outcome == "isolated:served-rows-damaged"
@@ -108,7 +112,7 @@ def test_proven_damage_isolates_the_entry_until_a_request_names_it(shelf):
     named = _bring(shelf, settings, embedder, (entry_id,))
     assert named.outcome(entry_id).outcome == "searchable"
     assert _state(shelf, entry_id) == "accepted"
-    found = shelf.search("lighthouse", embedder=embedder, limit=10)
+    found = _search(shelf, embedder)
     assert entry_id in {hit.entry_id for hit in found.hits} and found.observations == ()
     # Only queries reached the provider: the committed rows were reused.
     assert all(call == ("lighthouse",) for call in embedder.calls[calls:])
@@ -132,9 +136,7 @@ def test_a_report_the_write_side_disproves_or_that_is_stale_changes_nothing(shel
         )
         assert _state(shelf, entry_id) == "accepted"
     assert len(embedder.calls) == calls
-    assert entry_id in {
-        hit.entry_id for hit in shelf.search("lighthouse", embedder=embedder, limit=10).hits
-    }
+    assert entry_id in {hit.entry_id for hit in _search(shelf, embedder).hits}
 
 
 def test_a_malformed_observation_is_refused_before_any_effect(shelf):
@@ -158,7 +160,7 @@ def test_an_old_report_never_acts_on_a_later_serving_sequence(shelf):
     entry's current state instead of a reader of that state."""
     shelf, settings, embedder, entry_id = shelf
     _damage_accepted_row(shelf, entry_id)
-    [old] = shelf.search("lighthouse", embedder=embedder, limit=10).observations
+    [old] = _search(shelf, embedder).observations
     assert _bring(shelf, settings, embedder, observations=[old]).outcome(entry_id).outcome == (
         "isolated:served-rows-damaged"
     )
