@@ -26,7 +26,7 @@ import re
 import sqlite3
 import stat as stat_module
 from collections.abc import Iterator
-from contextlib import closing, contextmanager
+from contextlib import ExitStack, closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -500,22 +500,24 @@ def read_derived(palace_root: Path) -> DerivedStore | None:
     schema sees no store, exactly as when the file is absent."""
     if not (palace_root / DERIVED_NAME).is_file():
         return None
-    store = DerivedStore(palace_root, read_only=True)
+    return _committed(DerivedStore(palace_root, read_only=True))
+
+
+def _committed[T: (DerivedStore, VolatileStore)](store: T) -> T | None:
     try:
-        ready = (
-            store.conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'"
-            ).fetchone()
-            is not None
-            and store.meta("schema") is not None
-        )
+        if store.conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'"
+        ).fetchone():
+            version = store.conn.execute("SELECT value FROM meta WHERE key='schema'").fetchone()
+            if version is not None:
+                if version[0] != str(SCHEMA_VERSION):
+                    raise ConsumerError("derived-store-unsupported", stage="index")
+                return store
     except BaseException:
         store.close()
         raise
-    if not ready:
-        store.close()
-        return None
-    return store
+    store.close()
+    return None
 
 
 class VolatileStore:
@@ -525,9 +527,9 @@ class VolatileStore:
     intents, grants or unresolved stages.
     """
 
-    def __init__(self, palace_root: Path) -> None:
+    def __init__(self, palace_root: Path, *, read_only: bool = False) -> None:
         self.path = palace_root / VOLATILE_NAME
-        self.conn = _connect(self.path, _VOLATILE_SCHEMA, read_only=False)
+        self.conn = _connect(self.path, _VOLATILE_SCHEMA, read_only=read_only)
 
     def close(self) -> None:
         self.conn.close()
@@ -658,6 +660,34 @@ class VolatileStore:
             self.conn.execute(
                 "DELETE FROM dirty WHERE entry_id=? AND sequence <= ?", (entry_id, through)
             )
+
+
+def read_volatile(palace_root: Path) -> VolatileStore | None:
+    """Inspect an existing queue on a write-grade binding without initializing it."""
+    if not (palace_root / VOLATILE_NAME).is_file():
+        return None
+    return _committed(VolatileStore(palace_root, read_only=True))
+
+
+@contextmanager
+def in_flight(
+    palace_root: Path, *, write: bool = False
+) -> Iterator[tuple[DerivedStore | None, VolatileStore | None]]:
+    """Work under writer admission without changing the accepted checkpoint."""
+    with ExitStack() as stack:
+        derived = read_derived(palace_root)
+        if derived is not None:
+            stack.callback(derived.close)
+        # Neither explicit grants nor stage disposal can start without the
+        # accepted store. Missing state is still observable before first use.
+        volatile = (
+            VolatileStore(palace_root)
+            if write and derived is not None
+            else read_volatile(palace_root)
+        )
+        if volatile is not None:
+            stack.callback(volatile.close)
+        yield derived, volatile
 
 
 @contextmanager

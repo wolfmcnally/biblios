@@ -27,6 +27,9 @@ occurrences:
 - date: '2026-12-19'
   ref: Replaying a completed file request between reader settlement and reopening
     changed the accepted database journal
+- date: '2026-12-19'
+  ref: An observer marked a file after a completed pass saved its counts. Both the
+    current and the next owner reported no lag until a later pass discovered the mark.
 ---
 
 An ordinary pass can commit its file result before it considers pending rows. A test that covers each call alone cannot tell whether another caller can make that result disappear or skip an explicitly requested row check. Pause on both sides of the handoff. Check the original reply, the replay under the same operation ID and the outstanding work in each store. An explicit sweep must reveal a refusal even when a separate file receipt can be recovered.

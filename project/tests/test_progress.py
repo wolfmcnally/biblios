@@ -254,6 +254,28 @@ def test_replaced_entry_is_refused_until_its_new_chunks_are_indexed(tmp_path: Pa
         assert "fresnel" not in fresh.hits[0].chunk.lower()
 
 
+def test_a_late_mark_is_visible_to_status_before_the_next_pass(tmp_path: Path):
+    """An observer can report more work after the last reconciliation saved its counts."""
+    from biblios import BringCurrentRequest, entry_status
+    from tests.consumer_fixtures import consumer_fixture, identifier, lane_pipeline
+
+    fixture = consumer_fixture(tmp_path)
+    try:
+        owner = fixture.bound
+        entry = owner.curate(fixture.request()).mutation.affected_entry_ids[0]
+        pipeline = lane_pipeline(fixture, [])
+        assert owner.bring_current(pipeline, BringCurrentRequest(identifier())).accepted
+        assert not owner.status().lagging
+        assert owner.mark_dirty([entry], source="observed")
+        assert owner.status().lagging, "status missed work queued after the last commit"
+        owner = fixture.reopen()
+        assert entry_status(owner, entry).dirty and owner.status().lagging
+        owner.bring_current(pipeline, BringCurrentRequest(identifier()))
+        assert not entry_status(owner, entry).dirty and not owner.status().lagging
+    finally:
+        fixture.close()
+
+
 def test_status_reads_one_snapshot_across_an_acceptance(tmp_path, monkeypatch):
     """A single file moves between two counters in the same acceptance transaction."""
     import hashlib

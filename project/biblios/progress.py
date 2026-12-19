@@ -286,7 +286,7 @@ def index_status(shelf: Shelf, *, include_rows: bool = True) -> IndexStatus:
 
 
 def _index_status(shelf: Shelf, include_rows: bool) -> IndexStatus:
-    from biblios.derived import read_derived
+    from biblios.derived import read_derived, read_volatile
 
     revision = shelf.revision
     counts = {"accepted": 0, "unconverted": 0, "isolated": 0}
@@ -311,6 +311,15 @@ def _index_status(shelf: Shelf, include_rows: bool) -> IndexStatus:
             unsettled = store.counter("unsettled")
         finally:
             store.close()
+    # A new observation may have arrived after the last pass saved its counts.
+    # A read-only binding sees only the accepted checkpoint, never this queue.
+    if (
+        not unsettled
+        and not shelf._handle.read_only
+        and (queue := read_volatile(shelf.palace_store))
+    ):
+        with closing(queue):
+            unsettled = queue.conn.execute("SELECT 1 FROM dirty LIMIT 1").fetchone() is not None
     built = store_built(shelf)
     # Accepted state without a built index serves nothing: it lags until a sweep
     # re-presents the accepted mirrors.

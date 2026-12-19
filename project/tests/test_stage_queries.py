@@ -100,6 +100,56 @@ def test_a_stage_digest_is_answered_by_keyed_reads_including_absent_and_cancelle
         stage_status(bound, "not-a-digest")
 
 
+def test_refused_first_grant_and_absent_discard_do_not_bootstrap_either_store(tmp_path: Path):
+    from biblios import discard_stage
+    from biblios.derived import DERIVED_NAME, VOLATILE_NAME
+    from tests.consumer_fixtures import consumer_fixture, identifier
+
+    fixture = consumer_fixture(tmp_path)
+    try:
+        owner = fixture.bound
+        root = fixture.binding.palace_root
+        stores = [root / name for name in (DERIVED_NAME, VOLATILE_NAME)]
+        assert not any(path.exists() for path in stores)
+        entry = identifier()
+        assert entry_status(owner, entry).state is None
+        assert stage_status(owner, "0" * 64).state == "absent"
+        assert not pending_stages(owner).stages and not discard_stage(owner, entry, "0" * 64)
+        with pytest.raises(ConsumerError, match="import-pending"):
+            owner.grant_first_ingestion(
+                entry, expected_cas_id="sha256:" + "1" * 64, operation_id=identifier()
+            )
+        assert not any(path.exists() for path in stores), "refusal created an indexing store"
+    finally:
+        fixture.close()
+
+
+def test_stage_inspection_and_refusals_keep_the_last_checkpoint_readable(tmp_path: Path):
+    """Inspecting work or refusing a new grant cannot change the accepted database."""
+    from biblios import discard_stage
+    from tests.consumer_fixtures import consumer_fixture, identifier, lane_pipeline
+
+    fixture = consumer_fixture(tmp_path)
+    try:
+        owner = fixture.bound
+        entry = owner.curate(fixture.request()).mutation.affected_entry_ids[0]
+        result = owner.derive(lane_pipeline(fixture, []), entry, operation_id=identifier())
+        digest = result.accepted[0].stage_sha256
+        owner.checkpoint()
+        assert stage_status(owner, digest).state == "recorded"
+        assert not pending_stages(owner).stages
+        assert entry_status(owner, entry).accepted_stage_sha256 == digest
+        assert owner.donor(entry).entry_id == entry
+        assert not discard_stage(owner, entry, digest)
+        with pytest.raises(ConsumerError, match="converted-before"):
+            owner.grant_first_ingestion(
+                entry, expected_cas_id=owner.resolve(entry).cas_id, operation_id=identifier()
+            )
+        assert fixture.reopen(read_only=True).status().searchable == 1
+    finally:
+        fixture.close()
+
+
 def test_pending_stages_page_by_entry_without_repeats_and_answer_named_entries(shelf):
     """Failure mode: a traversal repeats or skips an entry whose stage stays persisted,
     a page exceeds its bound, the named form scans the whole shelf or accepts an

@@ -43,13 +43,13 @@ from biblios.control import (
 from biblios.derived import (
     ACCEPTED_MARKER,
     GRANULARITY_NS,
-    SCHEMA_VERSION,
     DerivedRecord,
     DerivedStore,
     StatIdentity,
     VolatileStore,
     account,
     grant_request_id,
+    in_flight,
     mark_accepted_ever,
     opened,
     read_derived,
@@ -912,10 +912,10 @@ def _grant_first_ingestion(
         raise ConsumerError("operation-invalid", stage="index")
     with bound._writer("biblios grant-first-ingestion"), bound._shelf._mutex:
         bound._admit(write=True)
-        with opened(bound.binding.palace_root, read_only=False) as (derived, volatile):
-            assert volatile is not None
-            if not derived.counter("legacy-import"):
+        with in_flight(bound.binding.palace_root, write=True) as (derived, volatile):
+            if derived is None or not derived.counter("legacy-import"):
                 raise ConsumerError("import-pending", stage="index")
+            assert volatile is not None
             shelf = bound._shelf
             castle = _Castle(bound)
             revision = castle.observe_revision()
@@ -1062,6 +1062,8 @@ MAX_PAGE = 1000
 
 
 def _stage_row(derived, volatile, row) -> StageStatus:
+    if derived is None:
+        raise ConsumerError("derived-store-missing", stage="index", effect="recovery-required")
     entry_id, sha, canonical, state = row
     try:
         epoch = str(json.loads(bytes(canonical))["epoch"])
@@ -1079,14 +1081,17 @@ def stage_status(bound: BoundShelf, stage_sha256: str) -> StageStatus:
     if not _is_digest(stage_sha256):
         raise ConsumerError("request-invalid", stage="index")
     with bound._writer("biblios stage-status"):
-        with opened(bound.binding.palace_root, read_only=False) as (derived, volatile):
-            assert volatile is not None
-            row = volatile.conn.execute(
-                "SELECT entry_id, stage_sha256, canonical, state FROM stages WHERE stage_sha256=?",
-                (stage_sha256,),
-            ).fetchone()
-            if row is not None:
-                return _stage_row(derived, volatile, row)
+        with in_flight(bound.binding.palace_root) as (derived, volatile):
+            if volatile is not None:
+                row = volatile.conn.execute(
+                    "SELECT entry_id, stage_sha256, canonical, state FROM stages "
+                    "WHERE stage_sha256=?",
+                    (stage_sha256,),
+                ).fetchone()
+                if row is not None:
+                    return _stage_row(derived, volatile, row)
+            if derived is None:
+                return StageStatus(None, stage_sha256, "absent", None, False)
             row = derived.conn.execute(
                 "SELECT canonical FROM accepted_stages WHERE stage_sha256=?", (stage_sha256,)
             ).fetchone()
@@ -1139,8 +1144,9 @@ def pending_stages(
     ):
         raise ConsumerError("page-invalid", stage="index")
     with bound._writer("biblios pending-stages"):
-        with opened(bound.binding.palace_root, read_only=False) as (derived, volatile):
-            assert volatile is not None
+        with in_flight(bound.binding.palace_root) as (derived, volatile):
+            if volatile is None:
+                return StagePage((), None)
             query = "SELECT entry_id, stage_sha256, canonical, state FROM stages"
             clauses, values = [], []
             if entry_ids is not None:
@@ -1169,19 +1175,21 @@ def entry_status(bound: BoundShelf, entry_id: str) -> EntryStatus:
     if type(entry_id) is not str or not entry_id:
         raise ConsumerError("request-invalid", stage="index")
     with bound._writer("biblios entry-status"):
-        with opened(bound.binding.palace_root, read_only=False) as (derived, volatile):
-            assert volatile is not None
-            record = derived.record(entry_id)
-            row = volatile.conn.execute(
-                "SELECT entry_id, stage_sha256, canonical, state FROM stages WHERE entry_id=?",
-                (entry_id,),
-            ).fetchone()
-            dirty = volatile.conn.execute(
-                "SELECT 1 FROM dirty WHERE entry_id=? LIMIT 1", (entry_id,)
-            ).fetchone()
-            refusal = volatile.conn.execute(
-                "SELECT code FROM refusals WHERE entry_id=? LIMIT 1", (entry_id,)
-            ).fetchone()
+        with in_flight(bound.binding.palace_root) as (derived, volatile):
+            record = derived.record(entry_id) if derived is not None else None
+            row = dirty = refusal = None
+            if volatile is not None:
+                volatile.conn.execute("BEGIN")
+                row = volatile.conn.execute(
+                    "SELECT entry_id, stage_sha256, canonical, state FROM stages WHERE entry_id=?",
+                    (entry_id,),
+                ).fetchone()
+                dirty = volatile.conn.execute(
+                    "SELECT 1 FROM dirty WHERE entry_id=? LIMIT 1", (entry_id,)
+                ).fetchone()
+                refusal = volatile.conn.execute(
+                    "SELECT code FROM refusals WHERE entry_id=? LIMIT 1", (entry_id,)
+                ).fetchone()
             return EntryStatus(
                 entry_id,
                 None if record is None else record.state,
@@ -1206,8 +1214,8 @@ def capture_donor(bound: BoundShelf, entry_id: str) -> ReuseDonor:
         with shelf._mutex:
             epoch = validate_handle(bound.binding, shelf._handle).epoch
             entry = _Castle(bound).read_entries([entry_id]).get(entry_id)
-        with opened(bound.binding.palace_root, read_only=False) as (derived, _volatile):
-            record = derived.record(entry_id)
+        with in_flight(bound.binding.palace_root) as (derived, _volatile):
+            record = derived.record(entry_id) if derived is not None else None
         try:
             present = read_mirror(shelf.mirror_path(entry_id), shelf.mirror_root)
         except MirrorInvalid:
@@ -1254,8 +1262,9 @@ def discard_stage(bound: BoundShelf, entry_id: str, stage_sha256: str) -> bool:
     made the entry's successor work waits. A serving one cannot be discarded here; its
     disposition is :func:`cancel_stage`."""
     with bound._writer("biblios discard-stage"):
-        with opened(bound.binding.palace_root, read_only=False) as (derived, volatile):
-            assert volatile is not None
+        with in_flight(bound.binding.palace_root, write=True) as (derived, volatile):
+            if volatile is None:
+                return False
             row = volatile.conn.execute(
                 "SELECT stage_sha256 FROM stages WHERE entry_id=?", (entry_id,)
             ).fetchone()
@@ -1263,6 +1272,10 @@ def discard_stage(bound: BoundShelf, entry_id: str, stage_sha256: str) -> bool:
                 return False
             if row[0] != stage_sha256:
                 raise ConsumerError("stage-mismatch", stage="index")
+            if derived is None:
+                raise ConsumerError(
+                    "derived-store-missing", stage="index", effect="recovery-required"
+                )
             if _serving(derived.conn, volatile.conn, entry_id) or _cancellation_begun(
                 derived.conn, stage_sha256
             ):
@@ -2153,8 +2166,6 @@ def _bring_current(
         prior = None
         if store := read_derived(root):
             with closing(store):
-                if store.meta("schema") != str(SCHEMA_VERSION):
-                    raise ConsumerError("derived-store-unsupported", stage="index")
                 prior = store.conn.execute(
                     "SELECT request_sha256, result FROM operations WHERE operation_id=?",
                     (request.operation_id,),

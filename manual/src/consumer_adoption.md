@@ -1,5 +1,6 @@
 # Consumer Adoption
 
+A writer can call `mark_dirty` to queue changed files. Its status reflects newly queued work. A read-only client sees the last readable checkpoint and never opens the temporary queue. Inspecting stage and entry status still requires writer access and preserves that checkpoint.
 The Biblios library can operate a shelf inside storage and provider lifetimes owned by another application. This lane adds no CLI or MCP command and no security boundary. Applications retain authorization, encryption, audit and publication decisions.
 
 ## Choose the binding and lifetime

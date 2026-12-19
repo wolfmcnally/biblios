@@ -504,6 +504,50 @@ def test_no_selected_identifier_survives_in_any_biblios_record(tmp_path: Path, r
         fixture.close()
 
 
+@pytest.mark.parametrize("route", ["remove", "excise"])
+def test_surviving_work_forgets_retired_identifiers_in_its_labels(tmp_path: Path, route: str):
+    """The observer can include a different entry's ID or digest in a mark's source."""
+    from biblios import open_shelf
+
+    fixture = consumer_fixture(tmp_path)
+    try:
+        owner = fixture.bound
+        retired = owner.curate(fixture.request("expired.txt", MARKER)).mutation.affected_entry_ids[
+            0
+        ]
+        content = owner.resolve(retired).cas_id
+        digest = content.split(":")[-1]
+        survivor = owner.curate(fixture.request("work.txt")).mutation.affected_entry_ids[0]
+        labels = ("observer", "notice/" + retired, digest)
+        positions = [owner.mark_dirty([survivor], source=label) for label in labels]
+        if route == "remove":
+            fixture.close()
+            key = identifier()
+            with open_shelf(fixture.binding.root) as shelf:
+                shelf.remove("expired.txt", operation_id=key)
+            with open_shelf(fixture.binding.root) as shelf:
+                assert shelf.remove("expired.txt", operation_id=key).replayed
+                assert shelf.download(survivor) == b"fixture body"
+        else:
+            request = ExcisionRequest(
+                identifier(),
+                owner.view.revision,
+                ExcisionSelection(entry_ids=(retired,), content_ids=(content,)),
+                (),
+                fixture.binding.root / "successor",
+            )
+            result = owner.excise(owner.preview_excision(request).request)
+            assert dict(result.residue)["biblios.identifier-files"] == 0, "the label left residue"
+        assert not _naming(fixture, {retired.encode(), digest.encode()}), (
+            "a surviving work label retained a removed identifier"
+        )
+        rows = _rows(fixture.binding.palace_root / VOLATILE_NAME, "dirty")
+        assert [(row[0], row[1]) for row in rows] == [(n, survivor) for n in positions]
+        assert rows[0][2] == labels[0] and rows[1][2].startswith("notice/")
+    finally:
+        fixture.close()
+
+
 def test_every_store_column_is_classified_for_excision() -> None:
     """Failure mode: a column added to either store that can hold an entry id or content
     id is never scrubbed by excision, because nothing forces it to be classified."""

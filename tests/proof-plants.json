@@ -647,6 +647,26 @@
       "with": "            raise ConsumerError(\"donor-view-changed\", stage=\"index\")"
     }
   },
+  "pytest:project/tests/test_excision_stores.py::test_surviving_work_forgets_retired_identifiers_in_its_labels[excise]": {
+    "command": "./bin/test -n 0 'project/tests/test_excision_stores.py::test_surviving_work_forgets_retired_identifiers_in_its_labels[excise]' -q --tb=short",
+    "defect": "Classify a queued item's source as harmless and leave the selected identifier in place.",
+    "expect": "the label left residue",
+    "plant": {
+      "path": "project/biblios/history.py",
+      "replace": "                        label = label.replace(identifier, \"[removed]\")",
+      "with": "                        pass"
+    }
+  },
+  "pytest:project/tests/test_excision_stores.py::test_surviving_work_forgets_retired_identifiers_in_its_labels[remove]": {
+    "command": "./bin/test -n 0 'project/tests/test_excision_stores.py::test_surviving_work_forgets_retired_identifiers_in_its_labels[remove]' -q --tb=short",
+    "defect": "Classify a queued item's source as harmless and leave the selected identifier in place.",
+    "expect": "a surviving work label retained a removed identifier",
+    "plant": {
+      "path": "project/biblios/history.py",
+      "replace": "                        label = label.replace(identifier, \"[removed]\")",
+      "with": "                        pass"
+    }
+  },
   "pytest:project/tests/test_import.py::test_grant_retry_cannot_approve_a_reused_path": {
     "command": "./bin/test -n 0 'project/tests/test_import.py::test_grant_retry_cannot_approve_a_reused_path' -q --tb=short",
     "defect": "Forget the request key when a separate permission already exists.",
@@ -1047,6 +1067,16 @@
       "with": "    return retained"
     }
   },
+  "pytest:project/tests/test_progress.py::test_a_late_mark_is_visible_to_status_before_the_next_pass": {
+    "command": "./bin/test -n 0 'project/tests/test_progress.py::test_a_late_mark_is_visible_to_status_before_the_next_pass' -q --tb=short",
+    "defect": "Ignore the outstanding queue while reporting writable status.",
+    "expect": "status missed work queued after the last commit",
+    "plant": {
+      "path": "project/biblios/progress.py",
+      "replace": "            unsettled = queue.conn.execute(\"SELECT 1 FROM dirty LIMIT 1\").fetchone() is not None",
+      "with": "            unsettled = False"
+    }
+  },
   "pytest:project/tests/test_progress.py::test_a_named_pass_keeps_unrelated_yielded_work_visible": {
     "defect": "Persist only work requeued by this call in the lag count.",
     "expect": "a partial pass hid queued work",
@@ -1160,6 +1190,26 @@
       "path": "project/biblios/stack.py",
       "replace": "    if len(distinct) > 1:\n",
       "with": "    if len({(i.provider, i.dim) for i in distinct}) > 1:\n"
+    }
+  },
+  "pytest:project/tests/test_stage_queries.py::test_refused_first_grant_and_absent_discard_do_not_bootstrap_either_store": {
+    "command": "./bin/test -n 0 'project/tests/test_stage_queries.py::test_refused_first_grant_and_absent_discard_do_not_bootstrap_either_store' -q --tb=short",
+    "defect": "Create the temporary database whenever a command could write.",
+    "expect": "refusal created an indexing store",
+    "plant": {
+      "path": "project/biblios/derived.py",
+      "replace": "            if write and derived is not None",
+      "with": "            if write"
+    }
+  },
+  "pytest:project/tests/test_stage_queries.py::test_stage_inspection_and_refusals_keep_the_last_checkpoint_readable": {
+    "command": "./bin/test -n 0 'project/tests/test_stage_queries.py::test_stage_inspection_and_refusals_keep_the_last_checkpoint_readable' -q --tb=short",
+    "defect": "Open the accepted database for writing during stage inspection.",
+    "expect": "readable-checkpoint-required",
+    "plant": {
+      "path": "project/biblios/derived.py",
+      "replace": "        derived = read_derived(palace_root)\n        if derived is not None:\n            stack.callback(derived.close)",
+      "with": "        derived = DerivedStore(palace_root)\n        if derived is not None:\n            stack.callback(derived.close)"
     }
   },
   "pytest:project/tests/test_tables.py::test_a_create_retry_follows_only_its_original_table": {

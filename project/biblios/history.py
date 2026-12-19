@@ -549,6 +549,7 @@ ID_COLUMNS = {
     ("volatile", "creation_intents", "source_id"): "scrub",
     ("volatile", "curation_requests", "request"): "scrub",
     ("volatile", "dirty", "entry_id"): "key",
+    ("volatile", "dirty", "source"): "scrub",
     ("volatile", "read_observations", "entry_id"): "key",
     ("volatile", "refusals", "entry_id"): "key",
     ("volatile", "stages", "entry_id"): "refused",
@@ -612,7 +613,6 @@ NO_ID_COLUMNS = frozenset(
         ("volatile", "creation_intents", "role"),
         ("volatile", "curation_requests", "request_id"),
         ("volatile", "dirty", "sequence"),
-        ("volatile", "dirty", "source"),
         ("volatile", "grants", "intended_mirror_sha256"),
         ("volatile", "grants", "kind"),
         ("volatile", "grants", "operation_id"),
@@ -725,6 +725,19 @@ def _scrub_identifiers(binding: ShelfBinding, selected, contents, receipts=()) -
                     "DELETE FROM curation_requests WHERE request_id=?", ((r[0],) for r in receipts)
                 )
                 needles = _needles(entries, sources)
+                # An observer may name another entry in a mark's diagnostic label.
+                # Keep the work, its sequence and the rest of the label intact.
+                identifiers = [needle.decode() for needle in needles]
+                for sequence, source in conn.execute(
+                    "SELECT sequence, source FROM dirty"
+                ).fetchall():
+                    label = source
+                    for identifier in identifiers:
+                        label = label.replace(identifier, "[removed]")
+                    if label != source:
+                        conn.execute(
+                            "UPDATE dirty SET source=? WHERE sequence=?", (label, sequence)
+                        )
                 for request_id, request in conn.execute(
                     "SELECT request_id, request FROM curation_requests"
                 ).fetchall():
