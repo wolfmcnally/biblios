@@ -438,11 +438,7 @@ def execute(
             if saved.state == "retired":
                 result = cleanup.replay(bound._shelf, request.operation_id, compiled)
                 sources = {}
-            elif not replayed and compiled.kind in (
-                "delete-entry",
-                "delete-subtree",
-                "delete-snapshot",
-            ):
+            elif not replayed and compiled.kind in cleanup.DELETE_KINDS:
                 result = cleanup.remove(bound._shelf, compiled)
             else:
                 from biblios.derived import VOLATILE_NAME, VolatileStore

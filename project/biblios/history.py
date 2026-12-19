@@ -38,6 +38,7 @@ from palace.index.core import delete_path
 from palace.writer_lock import writer_lock
 
 from biblios.binding import ShelfBinding
+from biblios.cleanup import EXCISION_NAME, EXCISION_PARTIAL
 from biblios.control import (
     CallControl,
     ConsumerError,
@@ -296,7 +297,7 @@ def preview(bound: BoundShelf, request: ExcisionRequest) -> ExcisionProposal:
 
 
 def _marker(binding: ShelfBinding) -> Path:
-    return binding.palace_root / "consumer-excision.json"
+    return binding.palace_root / EXCISION_NAME
 
 
 def _refuse_selected_stages(binding: ShelfBinding, selected, contents, *, effect: str) -> None:
@@ -778,7 +779,7 @@ def _identifier_residue(binding: ShelfBinding, selected, contents) -> int:
     count = 0
     for root in (binding.palace_root, binding.mirror_root):
         for file in sorted(root.rglob("*")):
-            if not file.is_file() or file.is_symlink() or file.name == "consumer-excision.json":
+            if not file.is_file() or file.is_symlink() or file.name == EXCISION_NAME:
                 continue
             tail = b""
             with file.open("rb") as stream:
@@ -1059,8 +1060,9 @@ def _disposition(binding: ShelfBinding, document: dict) -> tuple[str, ...]:
     _dispose_versions(binding, pairs)
     _dispose_stores(binding, selected, contents)
     if "cutover" in document:
-        # Local transitions have their own durable intent and never claim an external
-        # publication. Invalidate only the read-only checkpoint for the changed index.
+        # Only a published excision marker can authorize recovery. An earlier
+        # interrupted staging write can still name the removed entries.
+        (binding.palace_root / EXCISION_PARTIAL).unlink(missing_ok=True)
         (binding.palace_root / "consumer-readable.json").unlink(missing_ok=True)
         return tuple(sorted({*kept, *kept_live}))
     # Checkpoints can contain source-derived material; the new epoch invalidates them.

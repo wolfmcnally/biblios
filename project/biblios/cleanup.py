@@ -52,6 +52,9 @@ if TYPE_CHECKING:
     from biblios.shelf import Shelf, ShelfManifest
 
 MANAGED_SCHEMA = "biblios.shelf/2"
+EXCISION_NAME = "consumer-excision.json"
+EXCISION_PARTIAL = Path(EXCISION_NAME).with_suffix(".partial")
+DELETE_KINDS = ("delete-entry", "delete-subtree", "delete-snapshot")
 _LEDGER = "cleanup.sqlite"
 _BATCH = 64
 _DELAY = 5.0
@@ -219,6 +222,8 @@ def _ready(palace: Path, mirror: Path) -> None:
     import sqlite_vec
     from palace.index.schema import QUALIFIED_SQLITE_VEC_VERSION
 
+    if (palace / EXCISION_PARTIAL).is_dir():
+        raise ConsumerError("artifact-outside-domain", stage="history")
     for database in _stores(palace):
         if not database.is_file():
             continue
@@ -716,6 +721,25 @@ def _fingerprint(request: MutationRequest) -> str:
     return hashlib.sha256(canonical_bytes(value)).hexdigest()
 
 
+def _settle_staging(shelf: Shelf) -> None:
+    """Older receipts could outlive an unpublished excision checkpoint."""
+    stage = shelf.palace_store / EXCISION_PARTIAL
+    try:
+        staged = stage.exists(follow_symlinks=False)
+        if reason := _custody(shelf):
+            if staged:
+                raise ConsumerError(reason, stage="history", effect="recovery-required")
+            return
+        if staged:
+            with writer(shelf.root):
+                _local(shelf, exclusive=True)
+                stage.unlink()
+        # Retry even if an earlier unlink succeeded but its flush failed.
+        sync_directory(shelf.palace_store)
+    except OSError as error:
+        raise _recovery() from error
+
+
 def replay(
     shelf: Shelf,
     operation: str,
@@ -740,6 +764,8 @@ def replay(
         raise _recovery()
     if request and _fingerprint(replace(request, expected_cas=original)) != fingerprint:
         raise ConsumerError("namespace-operation-conflict", stage="curation")
+    if kind in DELETE_KINDS:
+        _settle_staging(shelf)
     return MutationResult(
         shelf._namespace_id, operation, None, kind, before, after, [], None, shelf._cas
     )
@@ -975,7 +1001,7 @@ def _reserve_removal(shelf: Shelf, document: dict) -> None:
         if operation != document["operation_id"]:
             continue
         if (
-            kind not in ("delete-entry", "delete-subtree", "delete-snapshot")
+            kind not in DELETE_KINDS
             or not isinstance(digest, str)
             or not re.fullmatch("[0-9a-f]{64}", digest)
             or json.loads(binding) != document["expected"]
@@ -1190,7 +1216,7 @@ def _complete(shelf: Shelf, doc: dict) -> None:
     _check_artifacts(binding)
     # A completed caller transition belongs to its original epoch. A later
     # authorized local cutover supersedes that marker, never a pending one.
-    marker = shelf.palace_store / "consumer-excision.json"
+    marker = shelf.palace_store / EXCISION_NAME
     if doc["cutover"] and marker.exists():
         record = json.loads(marker.read_text())
         if record["state"] != "complete" or record["epoch_id"] != doc["expected"]["epoch_id"]:
@@ -1274,7 +1300,7 @@ def recover(root: Path, manifest: ShelfManifest) -> None:
         if not _initialized(db, manifest):
             return
         namespace, leaf, doc = _state(db, manifest.shelf_id)
-    marker = root / "palace" / "consumer-excision.json"
+    marker = root / "palace" / EXCISION_NAME
     explicit = doc is None
     publication = not explicit and "publication" in doc
     if explicit:
@@ -1427,6 +1453,8 @@ def drain(shelf: Shelf) -> CleanupStatus:
             if reason := _custody(shelf):
                 raise ConsumerError(reason, stage="history")
             _attempt(shelf)
+        if shelf.manifest.schema == MANAGED_SCHEMA:
+            _settle_staging(shelf)
         return current
 
 

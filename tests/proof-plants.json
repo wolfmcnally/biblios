@@ -159,6 +159,16 @@
       "with": "            with closing(sqlite3.connect(database, timeout=0)) as conn:"
     }
   },
+  "pytest:project/tests/test_cleanup.py::test_delete_retires_an_unpublished_excision_checkpoint": {
+    "command": "./bin/test -n 0 'project/tests/test_cleanup.py::test_delete_retires_an_unpublished_excision_checkpoint' -q --tb=short",
+    "defect": "Skip the reserved excision staging file while invalidating the reader checkpoint.",
+    "expect": "unpublished excision survived removal",
+    "plant": {
+      "path": "project/biblios/history.py",
+      "replace": "        (binding.palace_root / EXCISION_PARTIAL).unlink(missing_ok=True)",
+      "with": "        pass"
+    }
+  },
   "pytest:project/tests/test_cleanup.py::test_delete_serializes_retry_and_invalidates_open_listing": {
     "command": "./bin/test -n 0 'project/tests/test_cleanup.py::test_delete_serializes_retry_and_invalidates_open_listing' -q --tb=short",
     "defect": "Keep the original child listing across a committed deletion.",

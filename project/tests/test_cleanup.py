@@ -348,6 +348,54 @@ def test_snapshot_replacement_and_final_owner_bound_replay(tmp_path):
         fixture.close()
 
 
+def test_delete_retires_an_unpublished_excision_checkpoint(tmp_path, monkeypatch):
+    """A partial excision marker can survive a stop before dispatch and name deleted data."""
+    from biblios import BoundShelf
+
+    shelf, _ = make_shelf(tmp_path)
+    with shelf:
+        selected = shelf.add("selected.txt", b"low tide").entry_id
+        kept = shelf.add("kept.txt", b"high tide").entry_id
+        bound = BoundShelf(shelf.local_binding(), shelf)
+        content = bound.resolve(selected).cas_id
+        revision = shelf.revision
+        request = history.ExcisionRequest(
+            identifier(),
+            revision,
+            history.ExcisionSelection((content,), (selected,)),
+            (),
+            shelf.root / "successor",
+        )
+        exact = bound.preview_excision(request).request
+        marker = shelf.palace_store / "consumer-excision.json"
+        staging = marker.with_suffix(".partial")
+        replace_file = os.replace
+
+        def stop(source, destination):
+            if destination == marker:
+                raise OSError("stopped before publication")
+            replace_file(source, destination)
+
+        with monkeypatch.context() as fault:
+            fault.setattr(os, "replace", stop)
+            with pytest.raises(ConsumerError, match="checkpoint-write-failed"):
+                bound.excise(exact)
+        original = staging.read_bytes()
+        assert selected.encode() in original and content.encode() in original
+        assert not marker.exists() and bound.operation(exact.operation_id).state == "unknown"
+
+    with open_shelf(shelf.root) as owner:
+        assert owner.revision == revision and owner.download(selected) == b"low tide"
+        owner.remove("selected.txt", operation_id="tide")
+        assert not staging.exists(), "unpublished excision survived removal"
+        # An earlier release could return success while leaving this exact file.
+        staging.write_bytes(original)
+    with open_shelf(shelf.root) as owner:
+        assert owner.remove("selected.txt", operation_id="tide").replayed
+        assert not staging.exists(), "an earlier receipt hid an unpublished excision"
+        assert owner.revision == revision + 1 and owner.download(kept) == b"high tide"
+
+
 def test_interrupted_first_excision_blocks_directory_until_explicit_recovery(tmp_path, monkeypatch):
     """The first bound purge on an old directory can switch stores before it finishes."""
     from castle.namespace_environment import LocalSession

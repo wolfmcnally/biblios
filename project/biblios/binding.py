@@ -22,6 +22,7 @@ from castle.namespace_store import NamespaceHandle
 from castle.store_state import StoreIdentity
 from palace.index.s3vectors import BACKEND_SQLITE_VEC, load_vector_backend_config
 
+from biblios.cleanup import EXCISION_NAME
 from biblios.control import ConsumerError, ShelfView
 from biblios.progress import checkpoint_stores, readable_digest
 from biblios.shelf import MANIFEST_NAME, Shelf, ShelfManifest, _seal_pending
@@ -93,7 +94,7 @@ class ShelfBinding:
             "biblios-volatile.sqlite-shm",
             "accepted-ever",
             "consumer-records",
-            "consumer-excision.json",
+            EXCISION_NAME,
             "watermark.json",
             "consumer-generation.json",
             "consumer-readable.json",
@@ -135,7 +136,7 @@ def search_store(palace_root: Path) -> Path:
 
 def validate_disposition(palace_root: Path, epoch: str) -> None:
     """A successor can be active in the ledger before the caller's disposition finishes."""
-    disposition = palace_root / "consumer-excision.json"
+    disposition = palace_root / EXCISION_NAME
     if disposition.exists():
         try:
             record = json.loads(disposition.read_text())
