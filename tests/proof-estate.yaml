@@ -2609,9 +2609,9 @@ families:
   tier: changed
 - admission: Child processes stop at specific dispatch, receipt and publication boundaries.
     Recovery and rejection controls use disposable shelves with no provider traffic.
-  contract: Interrupted tag edits and sealing preserve the authority of the original
-    namespace request. A fresh owner cannot commit the same operation twice or redirect
-    it to a new target.
+  contract: Interrupted directory operations and sealing preserve the authority of
+    the original namespace request. A fresh owner cannot commit the same operation
+    twice or redirect it to a replacement file or directory.
   covers:
   - project/biblios/**
   - project/tests/test_lifecycle.py
@@ -2624,8 +2624,9 @@ families:
   nearest_overlap: Shelf curation checks path changes on completed requests. Shelf
     seal checks publication exceptions and portability. These cases retain no writer
     process and challenge fresh admission with competing edits or changed evidence.
-  oracle: Compare original entry identities, revisions, seal generations, snapshot
-    records and binding refusals through independent lifetimes on actual local storage.
+  oracle: Compare original request inputs, entry identities, revisions, seal generations,
+    snapshot records and binding refusals through independent lifetimes on actual
+    local storage.
   replacement_lineage: []
   risk_class: product-contract
   selectors:

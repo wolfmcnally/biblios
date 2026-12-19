@@ -803,6 +803,26 @@ def erase_row(shelf: Shelf, request: source.RowWrite) -> source.RowReceipt:
             raise _recovery() from error
 
 
+def _reserve_removal(shelf: Shelf, document: dict) -> None:
+    """Pin the public selection. A background batch has no request of its own."""
+    from biblios.derived import VolatileStore
+
+    for operation, kind, digest, binding, before, after in document["receipts"]:
+        if operation != document["operation_id"]:
+            continue
+        if (
+            kind not in ("delete-entry", "delete-subtree", "delete-snapshot")
+            or not isinstance(digest, str)
+            or not re.fullmatch("[0-9a-f]{64}", digest)
+            or json.loads(binding) != document["expected"]
+            or before != document["revision"]
+            or after != before + 1
+        ):
+            raise _recovery()
+        with closing(VolatileStore(shelf.palace_store)) as volatile:
+            volatile.record_request(operation, digest)
+
+
 def _batch(
     shelf: Shelf,
     request: MutationRequest | None,
@@ -934,6 +954,8 @@ def _batch(
         ],
         "receipts": records,
     }
+    if request:
+        _reserve_removal(shelf, doc)
     enable(shelf, pending=doc)
     with ledger(shelf.root, write=True) as db:
         db.execute("UPDATE owner SET intent=?", (json.dumps(doc),))
@@ -1167,6 +1189,9 @@ def recover(root: Path, manifest: ShelfManifest) -> None:
                     and not successor.exists()
                     and namespace_operation(original, token).state == "unknown"
                 ):
+                    if not explicit:
+                        # Older directories kept the fingerprint only in this intent.
+                        _reserve_removal(shelf, doc)
                     abort_delete(root, doc, marker if explicit else None)
                 else:
                     raise _recovery()

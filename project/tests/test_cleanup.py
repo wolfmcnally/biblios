@@ -478,6 +478,9 @@ def _interrupt_remove(root, stop):
         return interrupted
 
     if stop == "before":
+        # The released writer kept the public fingerprint only in the cleanup
+        # intent. A new owner has to preserve it before clearing that intent.
+        cleanup._reserve_removal = lambda *args: None
         cleanup.execute_cleanup = exit_now
     elif stop == "retired":
         namespace_excision._cas_transition = after(namespace_excision._cas_transition)
@@ -519,6 +522,18 @@ def test_directory_delete_survives_process_death(tmp_path):
             assert owner.download(kept.entry_id) == b"surviving lighthouse"
             if stop == "before":
                 assert owner.download(removed.entry_id) == secret and owner.revision == revision
+                owner.rename("selected.txt", "moved.txt")
+                other = owner.add("selected.txt", b"independent")
+                current = owner.revision
+                try:
+                    owner.remove("selected.txt", operation_id="one-request")
+                except ConsumerError as error:
+                    assert error.code == "operation-conflict" and error.effect == "none"
+                else:
+                    raise AssertionError("unsubmitted removal deleted a replacement")
+                assert owner.revision == current
+                assert owner.download(other.entry_id) == b"independent"
+                assert owner.download(removed.entry_id) == secret
                 continue
             assert [e.entry_id for e in owner.files()] == [kept.entry_id]
             assert not any(

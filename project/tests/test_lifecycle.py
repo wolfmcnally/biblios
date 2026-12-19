@@ -16,6 +16,7 @@ from castle.namespace_environment import LocalSession
 
 from biblios import (
     BibliosError,
+    Column,
     ConsumerError,
     SealedShelfError,
     SealRecord,
@@ -142,8 +143,8 @@ def test_tag_retry_follows_original_even_after_path_reuse(tmp_path, capsys):
 
 
 def test_unsubmitted_tag_retry_requires_the_same_target(tmp_path):
-    for replaced in (False, True):
-        shelf, _ = make_shelf(tmp_path / str(replaced))
+    for race in ("same", "replaced", "edited"):
+        shelf, _ = make_shelf(tmp_path / race)
         with shelf:
             first = shelf.add("note.txt", b"old")
             revision = shelf.revision
@@ -151,23 +152,131 @@ def test_unsubmitted_tag_retry_requires_the_same_target(tmp_path):
         with open_shelf(shelf.root) as owner:
             assert owner.revision == revision and owner.tags("note.txt") == ()
             assert namespace_operation(owner._handle, operation).state == "unknown"
-            if replaced:
+            if race == "replaced":
                 owner.remove("note.txt")
                 owner.add("note.txt", b"independent")
-                revision = owner.revision
+            elif race == "edited":
+                owner.set_tags("note.txt", ["later"])
+            revision = owner.revision
+            expected = owner.stat("note.txt")
         with open_shelf(shelf.root) as owner:
-            if replaced:
+            if race != "same":
                 try:
                     owner.set_tags("note.txt", ["original"], operation_id="request")
                 except ConsumerError as error:
                     assert error.code == "operation-conflict"
                 else:
-                    raise AssertionError("unsubmitted retry tagged a replacement")
-                assert owner.revision == revision and owner.tags("note.txt") == ()
+                    raise AssertionError("unsubmitted retry overwrote competing work")
+                assert owner.revision == revision and owner.stat("note.txt") == expected
+                assert namespace_operation(owner._handle, operation).state == "unknown"
             else:
                 entry = owner.set_tags("note.txt", ["original"], operation_id="request")
                 assert entry.entry_id == first.entry_id and owner.revision == revision + 1
                 assert namespace_operation(owner._handle, operation).state == "committed"
+
+
+def test_unsubmitted_paths_cannot_follow_a_replaced_directory(tmp_path, monkeypatch):
+    """The competing removal scrubs the old entry IDs before the requests return."""
+    key = "cd711c6e-857b-4d6c-9377-f39c81a5084a"
+    calls = (
+        lambda s: s.add("folder/new.txt", b"new", operation_id=key),
+        lambda s: s.mkdir("folder/child", operation_id=key),
+        lambda s: s.create_table("folder/t", columns=(Column("body"),), operation_id=key),
+        lambda s: s.update("folder/note.txt", b"unsubmitted", operation_id=key),
+        lambda s: s.rename("folder/note.txt", "new.txt", operation_id=key),
+        lambda s: s.move("stable.txt", "folder/moved.txt", operation_id=key),
+        lambda s: s.copy("folder", "copy", operation_id=key),
+    )
+    requests = []
+
+    def stop(handle, request, *args):
+        requests.append(request)
+        raise OSError("before dispatch")
+
+    shelf, _ = make_shelf(tmp_path)
+    with shelf:
+        shelf.mkdir("folder")
+        shelf.add("folder/note.txt", b"first")
+        stable = shelf.add("stable.txt", b"stay")
+        revision = shelf.revision
+        with monkeypatch.context() as fault:
+            fault.setattr(NamespaceHandle, "execute", stop)
+            for call in calls:
+                with pytest.raises(OSError, match="before dispatch"):
+                    call(shelf)
+    with open_shelf(shelf.root) as owner:
+        assert owner.revision == revision and len(requests) == len(calls)
+        owner.remove("folder")
+        owner.mkdir("folder")
+        other = owner.add("folder/note.txt", b"independent")
+        revision = owner.revision
+    with open_shelf(shelf.root) as owner:
+        for request, call in zip(requests, calls, strict=True):
+            try:
+                call(owner)
+            except ConsumerError as error:
+                assert error.code == "operation-conflict" and error.effect == "none"
+            else:
+                raise AssertionError(f"unsubmitted request selected a replacement: {request.kind}")
+            assert namespace_operation(owner._handle, request.operation_id).state == "unknown"
+        assert owner.revision == revision and owner.download(other.entry_id) == b"independent"
+        assert owner.stat("stable.txt").entry_id == stable.entry_id
+        assert [entry.entry_id for entry in owner.ls("folder")] == [other.entry_id]
+
+
+def test_unchanged_retry_reuses_the_saved_creation_inputs(tmp_path, monkeypatch):
+    from biblios import shelf as directory
+
+    original = NamespaceHandle.execute
+    requests = []
+
+    def stop(handle, request, *args):
+        requests.append(request)
+        raise OSError("before dispatch")
+
+    def capture(handle, request, *args):
+        assert request == requests[-1], "retry regenerated the request"
+        return original(handle, request, *args)
+
+    shelf, _ = make_shelf(tmp_path)
+    with shelf:
+        shelf.mkdir("folder")
+        shelf.add("folder/note.txt", b"first")
+    for call in (
+        lambda s: s.add("new.txt", b"added", operation_id="add"),
+        lambda s: s.mkdir("child", operation_id="mkdir"),
+        lambda s: s.copy("folder", "copy", operation_id="copy"),
+    ):
+        with open_shelf(shelf.root) as owner, monkeypatch.context() as fault:
+            revision = owner.revision
+            fault.setattr(directory, "_now", lambda: "2020-01-01T00:00:00Z")
+            fault.setattr(NamespaceHandle, "execute", stop)
+            with pytest.raises(OSError, match="before dispatch"):
+                call(owner)
+        with open_shelf(shelf.root) as owner, monkeypatch.context() as fault:
+            fault.setattr(NamespaceHandle, "execute", capture)
+            result = call(owner)
+            assert result.operation_id == requests[-1].operation_id and not result.replayed
+            assert owner.revision == revision + 1
+        with open_shelf(shelf.root) as owner:
+            again = call(owner)
+            assert again.replayed and again.entry_id == result.entry_id
+            assert owner.revision == revision + 1
+
+
+def test_add_refuses_unreadable_metadata_before_creating_an_entry(tmp_path):
+    shelf, _ = make_shelf(tmp_path)
+    with shelf:
+        revision = shelf.revision
+        try:
+            shelf.add("bad.txt", b"data", tags=[42], operation_id="add")
+        except BibliosError as error:
+            assert "tags must be a list of strings" in str(error)
+        assert shelf.revision == revision, "file creation committed unreadable metadata"
+    with open_shelf(shelf.root) as owner:
+        assert owner.ls() == []
+        entry = owner.add("bad.txt", b"data", tags=["valid"], operation_id="add")
+        assert owner.tags("bad.txt") == ("valid",) and entry.revision_after == revision + 1
 
 
 def test_rejected_tags_do_not_retarget_after_competing_rename(tmp_path, monkeypatch):

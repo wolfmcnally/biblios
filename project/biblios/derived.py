@@ -546,11 +546,15 @@ class VolatileStore:
         return granted
 
     def record_request(self, operation_id: str, document: str) -> None:
-        """Record a canonical request or its frozen fingerprint before dispatch."""
+        """Never replace an earlier request, even after its inputs were scrubbed."""
         with transaction(self.conn):
-            self.conn.execute(
-                "INSERT OR REPLACE INTO curation_requests VALUES (?, ?)", (operation_id, document)
-            )
+            prior = self.stored_request(operation_id)
+            if prior is not None and prior != document:
+                raise ConsumerError("operation-conflict", stage="curation")
+            if prior is None:
+                self.conn.execute(
+                    "INSERT INTO curation_requests VALUES (?, ?)", (operation_id, document)
+                )
 
     def stored_request(self, operation_id: str) -> str | None:
         row = self.conn.execute(

@@ -28,7 +28,9 @@ The user chooses what belongs on a shelf. Use `snapshot_id` to follow a snapshot
 
 Replacing a source prevents new reads, searches and model attempts from using its old version. A writable local owner batches disposal, including obsolete generated mirrors. Independent edits and bytes still held by other entries or snapshots survive. Check `shelf.cleanup_status()` and call `shelf.drain_cleanup()` when disposal must finish now. An active reader or writer can delay cleanup. The old bytes can persist until a batch finishes. New indexing is separate.
 
-Replay the identical request and operation ID after an interruption. A retired removal returns its original revision without the erased identities. Reopen under the same local ownership for recovery. Upgrade every client before the first change. Older clients refuse the managed shelf format. Backups and prior provider disclosures remain outside the shelf.
+After an interruption, keep the entire shelf together and reopen under the same local ownership. Repeat the identical request and operation ID. A committed removal returns its original revision without the erased identities. A request saved before dispatch can resume on the unchanged shelf. If another writer advanced the revision or replaced the file or destination folder, the retry can fail with `operation-conflict`. Inspect the current entries before deciding whether to start a new operation.
+
+Upgrade every client before the first change. Older clients refuse the managed shelf format. Backups and prior provider disclosures remain outside the shelf.
 
 To retry a tag edit safely, pass an operation key on the first call and repeat the same arguments, including dates. For example, `shelf.set_tags("note.txt", ["reviewed"], operation_id=key)` returns the original file's current entry on replay. If the operation was retired, the call refuses. A new key or different arguments start a new edit.
 

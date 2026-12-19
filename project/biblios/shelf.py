@@ -74,6 +74,7 @@ from biblios.tables import TableAccess
 if TYPE_CHECKING:
     from biblios.binding import ShelfBinding
     from biblios.core import BringCurrentResult
+    from biblios.derived import VolatileStore
     from biblios.progress import EntryProgress, IndexStatus
     from biblios.seal import SealRecord
     from biblios.search import Page, SearchResult
@@ -209,6 +210,40 @@ def _mutation(result: MutationResult, args: dict[str, Any], *, replayed: bool) -
         revision_after=result.revision_after,
         replayed=replayed,
     )
+
+
+def _reserve_request(volatile: VolatileStore, request: MutationRequest) -> None:
+    """Restore library-generated inputs, never the caller's current targets."""
+    token, args = request.operation_id, request.args
+    if request.kind == "set-metadata":
+        volatile.record_request(token, cleanup._fingerprint(request))
+        return
+    prior = volatile.stored_request(token)
+    record = {
+        "namespace_id": request.namespace_id,
+        "expected_revision": request.expected_revision,
+        "kind": request.kind,
+        "args": args,
+    }
+    if prior:
+        try:
+            saved = json.loads(prior)
+            original = saved["args"]
+            if request.kind in ("create-file", "create-directory"):
+                args["entry_id"] = original["entry_id"]
+                if request.kind == "create-file":
+                    args["metadata"]["added_at"] = original["metadata"]["added_at"]
+                    EntryMetadata.from_mapping(args["metadata"])
+            elif request.kind == "duplicate":
+                args["identities"] = original["identities"]
+        except (ValueError, KeyError, TypeError) as error:
+            raise ConsumerError("operation-conflict", stage="curation") from error
+        if saved == record:
+            # Older releases recorded these four fields without a digest.
+            return
+    # The digest also binds the active store, absent from the original format.
+    record["fingerprint"] = cleanup._fingerprint(request)
+    volatile.record_request(token, json.dumps(record, sort_keys=True))
 
 
 def _now() -> str:
@@ -499,19 +534,23 @@ class Shelf(TableAccess):
         if status.result.kind == "set-metadata":
             if stored is not None and stored != status.result.request_fingerprint:
                 raise ConsumerError("operation-conflict", stage="curation")
-        elif stored is not None:
-            recorded = json.loads(stored)
-            request = MutationRequest(
-                recorded["namespace_id"],
-                status.result.cas_binding,
-                recorded["expected_revision"],
-                request_id,
-                recorded["kind"],
-                recorded["args"],
-            )
+        elif stored:
             try:
+                recorded = json.loads(stored)
+                request = MutationRequest(
+                    recorded["namespace_id"],
+                    status.result.cas_binding,
+                    recorded["expected_revision"],
+                    request_id,
+                    recorded["kind"],
+                    recorded["args"],
+                )
+                if "fingerprint" in recorded and recorded["fingerprint"] != cleanup._fingerprint(
+                    request
+                ):
+                    raise ConsumerError("operation-conflict", stage="curation")
                 result = execute_namespace(self._handle, request, {})
-            except NamespaceError as error:
+            except (NamespaceError, ValueError, KeyError, TypeError) as error:
                 raise ConsumerError("operation-conflict", stage="curation") from error
             return _mutation(result, recorded["args"], replayed=True)
         result = status.result
@@ -549,29 +588,11 @@ class Shelf(TableAccess):
 
             if kind in ("delete-entry", "delete-subtree"):
                 return _mutation(cleanup.remove(self, request), args, replayed=False)
-            cleanup.queue(self, request)
-            needs_live = kind == "duplicate"
-            intents = creation_intents(kind, args, self._live() if needs_live else {})
 
             with closing(VolatileStore(self.palace_store)) as volatile:
-                if kind == "set-metadata" and operation_id is not None:
-                    # A later excision must scrub identifiers and metadata. A digest
-                    # alone still pins an interrupted dispatch to its exact predecessor.
-                    document = cleanup._fingerprint(request)
-                    prior = volatile.stored_request(operation_id)
-                    if prior is not None and prior != document:
-                        raise ConsumerError("operation-conflict", stage="curation")
-                else:
-                    document = json.dumps(
-                        {
-                            "namespace_id": request.namespace_id,
-                            "expected_revision": request.expected_revision,
-                            "kind": request.kind,
-                            "args": request.args,
-                        },
-                        sort_keys=True,
-                    )
-                volatile.record_request(request.operation_id, document)
+                _reserve_request(volatile, request)
+                cleanup.queue(self, request)
+                intents = creation_intents(kind, args, self._live() if kind == "duplicate" else {})
                 if intents:
                     # A creation's intent precedes dispatch. Only a commit gives a grant.
                     volatile.record_intents(request.operation_id, revision, list(intents))
@@ -638,6 +659,7 @@ class Shelf(TableAccess):
         raises :class:`DuplicateContentError` naming them unless ``allow_duplicate``. With
         no ``media_type`` the type is sniffed from the bytes by Drawbridge.
         """
+        tags, dates = tuple(tags), dict(dates or {})
         cas_id = _content_id(data)
         request_id = self._request_id(
             operation_id,
@@ -645,8 +667,8 @@ class Shelf(TableAccess):
             path=_split(path),
             cas_id=cas_id,
             media_type=media_type,
-            tags=list(tags),
-            dates=dict(dates or {}),
+            tags=tags,
+            dates=dates,
             allow_duplicate=allow_duplicate,
         )
         replayed = self._replay_locked(request_id)
@@ -660,9 +682,10 @@ class Shelf(TableAccess):
         metadata = EntryMetadata(
             media_type=media_type if media_type is not None else _sniff(data, name),
             added_at=_now(),
-            tags=tuple(tags),
-            dates=dict(dates or {}),
-        )
+            tags=tags,
+            dates=dates,
+        ).to_mapping()
+        EntryMetadata.from_mapping(metadata)
         entry_id = _uuid()
         return self._mutate(
             "create-file",
@@ -670,7 +693,7 @@ class Shelf(TableAccess):
                 "entry_id": entry_id,
                 "parent_id": parent_id,
                 "name": name,
-                "metadata": metadata.to_mapping(),
+                "metadata": metadata,
                 "content": {"cas_id": cas_id, "size": len(data)},
             },
             operation_id=request_id,

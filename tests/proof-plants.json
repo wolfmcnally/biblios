@@ -41,12 +41,12 @@
   },
   "pytest:project/tests/test_cleanup.py::test_directory_delete_survives_process_death": {
     "command": "./bin/test -n 0 'project/tests/test_cleanup.py::test_directory_delete_survives_process_death' -q --tb=short",
-    "defect": "Forget that a retired directory request already committed.",
-    "expect": "lost reply caused a second delete",
+    "defect": "Clear an unsubmitted cleanup without preserving the public fingerprint.",
+    "expect": "unsubmitted removal deleted a replacement",
     "plant": {
-      "path": "project/biblios/shelf.py",
-      "replace": "request_id, result.kind, \"\", (), result.revision_before, result.revision_after, True",
-      "with": "request_id, result.kind, \"\", (), result.revision_before, result.revision_after, False"
+      "path": "project/biblios/cleanup.py",
+      "replace": "                        _reserve_removal(shelf, doc)\n                    abort_delete(",
+      "with": "                        pass\n                    abort_delete("
     }
   },
   "pytest:project/tests/test_cleanup.py::test_embedding_stops_between_slices_and_before_a_physical_retry": {
@@ -437,6 +437,16 @@
       "with": "                _clear(root)\n                return\n                if ("
     }
   },
+  "pytest:project/tests/test_lifecycle.py::test_add_refuses_unreadable_metadata_before_creating_an_entry": {
+    "command": "./bin/test -n 0 'project/tests/test_lifecycle.py::test_add_refuses_unreadable_metadata_before_creating_an_entry' -q --tb=short",
+    "defect": "Leave creation metadata validation to the reader.",
+    "expect": "file creation committed unreadable metadata",
+    "plant": {
+      "path": "project/biblios/shelf.py",
+      "replace": "        EntryMetadata.from_mapping(metadata)\n        entry_id = _uuid()",
+      "with": "        entry_id = _uuid()"
+    }
+  },
   "pytest:project/tests/test_lifecycle.py::test_known_snapshot_rejection_preserves_the_dynamic_shelf": {
     "command": "./bin/test -n 0 'project/tests/test_lifecycle.py::test_known_snapshot_rejection_preserves_the_dynamic_shelf' -q --tb=short",
     "defect": "Leave the intent on disk after a proven no-effect refusal.",
@@ -477,12 +487,32 @@
       "with": "return self.stat(path)"
     }
   },
-  "pytest:project/tests/test_lifecycle.py::test_unsubmitted_tag_retry_requires_the_same_target": {
-    "command": "./bin/test -n 0 'project/tests/test_lifecycle.py::test_unsubmitted_tag_retry_requires_the_same_target' -q --tb=short",
-    "defect": "Ignore a different fingerprint before dispatch.",
-    "expect": "unsubmitted retry tagged a replacement",
+  "pytest:project/tests/test_lifecycle.py::test_unchanged_retry_reuses_the_saved_creation_inputs": {
+    "command": "./bin/test -n 0 'project/tests/test_lifecycle.py::test_unchanged_retry_reuses_the_saved_creation_inputs' -q --tb=short",
+    "defect": "Generate a fresh file identifier after checking the interrupted request.",
+    "expect": "retry regenerated the request",
     "plant": {
       "path": "project/biblios/shelf.py",
+      "replace": "                _reserve_request(volatile, request)\n                cleanup.queue(self, request)",
+      "with": "                _reserve_request(volatile, request)\n                if kind == \"create-file\":\n                    args[\"entry_id\"] = _uuid()\n                cleanup.queue(self, request)"
+    }
+  },
+  "pytest:project/tests/test_lifecycle.py::test_unsubmitted_paths_cannot_follow_a_replaced_directory": {
+    "command": "./bin/test -n 0 'project/tests/test_lifecycle.py::test_unsubmitted_paths_cannot_follow_a_replaced_directory' -q --tb=short",
+    "defect": "Discard the reserved key when scrubbing a request with selected identifiers.",
+    "expect": "unsubmitted request selected a replacement",
+    "plant": {
+      "path": "project/biblios/history.py",
+      "replace": "UPDATE curation_requests SET request='' WHERE request_id=?",
+      "with": "DELETE FROM curation_requests WHERE request_id=?"
+    }
+  },
+  "pytest:project/tests/test_lifecycle.py::test_unsubmitted_tag_retry_requires_the_same_target": {
+    "command": "./bin/test -n 0 'project/tests/test_lifecycle.py::test_unsubmitted_tag_retry_requires_the_same_target' -q --tb=short",
+    "defect": "Permit a changed fingerprint at the existing request key.",
+    "expect": "unsubmitted retry overwrote competing work",
+    "plant": {
+      "path": "project/biblios/derived.py",
       "replace": "if prior is not None and prior != document:",
       "with": "if False:"
     }

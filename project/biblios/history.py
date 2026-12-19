@@ -725,8 +725,11 @@ def _scrub_identifiers(binding: ShelfBinding, selected, contents, receipts=()) -
                 ).fetchall():
                     text = request.encode() if isinstance(request, str) else bytes(request)
                     if any(needle in text for needle in needles):
+                        # An interrupted dispatch may have no Castle receipt yet.
+                        # Keep only its opaque key so a retry cannot reuse the path.
                         conn.execute(
-                            "DELETE FROM curation_requests WHERE request_id=?", (request_id,)
+                            "UPDATE curation_requests SET request='' WHERE request_id=?",
+                            (request_id,),
                         )
             _compact(conn)
     from biblios.mirrors import _RETENTIONS
