@@ -1842,6 +1842,16 @@
       "with": "    # Cover the common one-row change while it is current. Never make a\n    # writer catch up an imported table or a missing wakeup. The source\n    # cursor remains authoritative if this process stops between stores.\n    if receipt.kind != \"select-columns\":\n        table = source.get_table(shelf._handle, receipt.table_id)\n        with cleanup.ledger(shelf.root, write=True) as db:\n            if _through(db, table) == table.sequence - 1:\n                _sync(shelf, db, [table], single_page=True)"
     }
   },
+  "pytest:project/tests/test_tables.py::test_row_publication_allows_source_edits_but_fences_erasure": {
+    "command": "./bin/test -n 0 'project/tests/test_tables.py::test_row_publication_allows_source_edits_but_fences_erasure' -q --tb=short",
+    "defect": "Reacquire the source mutex during the local index write.",
+    "expect": "index publication blocked source edits",
+    "plant": {
+      "path": "project/biblios/row_index.py",
+      "replace": "            with core._open_index(shelf, shelf.palace_store, identity) as conn:",
+      "with": "            with shelf._mutex, core._open_index(shelf, shelf.palace_store, identity) as conn:"
+    }
+  },
   "pytest:project/tests/test_tables.py::test_row_throttle_stops_admission_and_survives_reopen": {
     "command": "./bin/test -n 0 'project/tests/test_tables.py::test_row_throttle_stops_admission_and_survives_reopen' -q",
     "defect": "Return terminal failure on a definite provider rejection even though the row has a retry time.",

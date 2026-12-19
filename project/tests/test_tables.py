@@ -402,6 +402,67 @@ def test_row_commit_survives_offline_index_discovery(tmp_path):
         )
 
 
+def test_row_publication_allows_source_edits_but_fences_erasure(tmp_path, monkeypatch):
+    """A paused local index write must not hold up a row edit or a file add."""
+    shelf, settings = make_shelf(tmp_path)
+    embedder = HashEmbedder()
+    entered, release = threading.Event(), threading.Event()
+    publish = row_index.commit_plan
+
+    def paused(*args, **kwargs):
+        entered.set()
+        if not release.wait(30):
+            raise TimeoutError
+        return publish(*args, **kwargs)
+
+    with shelf:
+        messages = _messages(shelf)
+        row = messages.insert({"body": "willow"})
+        other = messages.insert({"body": "elm"})
+        shelf.reconcile(settings, embedder=embedder)
+        pending = messages.update(row.row_id, {"body": "poplar"}, if_version=1)
+
+        def edit():
+            changed = messages.update(other.row_id, {"body": "cedar"}, if_version=1)
+            latest = messages.update(row.row_id, {"body": "spruce"}, if_version=pending.version)
+            added = shelf.add("notes.txt", b"observations")
+            assert shelf.download(added.entry_id) == b"observations"
+            assert messages.get(row.row_id).values == {"body": "spruce"}
+            return changed, latest
+
+        with monkeypatch.context() as fault, ThreadPoolExecutor(2) as pool:
+            fault.setattr(row_index, "commit_plan", paused)
+            worker = pool.submit(shelf.reconcile_rows, embedder=embedder, limit=1)
+            try:
+                assert entered.wait(15)
+                writes = pool.submit(edit)
+                try:
+                    changed, latest = writes.result(timeout=10)
+                except TimeoutError:
+                    raise AssertionError("index publication blocked source edits") from None
+                assert (
+                    _code(lambda: messages.delete(row.row_id, if_version=latest.version))
+                    == "writer-busy"
+                )
+            finally:
+                release.set()
+            worker.result()
+
+        (progress,) = shelf.index_status().tables
+        assert progress.indexed_through < progress.sequence == latest.sequence
+        assert shelf.wait_indexed(pending).outcome == "superseded"
+        assert shelf.wait_indexed(latest).outcome == "pending"
+        assert shelf.wait_indexed(changed).outcome == "pending"
+        result = shelf.search(
+            "poplar", include_rows=True, embedder=embedder, reranker=OverlapReranker()
+        )
+        assert not result.hits
+        shelf.reconcile(settings, embedder=embedder)
+        assert shelf.wait_indexed(latest).outcome == "indexed"
+        assert shelf.wait_indexed(changed).outcome == "indexed"
+        assert shelf.verify().ok
+
+
 def test_worker_does_not_publish_a_deleted_row(tmp_path):
     """The provider holds neither the shelf mutex nor the writer during its wait."""
     shelf, _ = make_shelf(tmp_path)

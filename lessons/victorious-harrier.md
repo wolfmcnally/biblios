@@ -39,6 +39,10 @@ occurrences:
     in progress. Try a store switch, same-entry reclamation without a switch, a source
     edit and a parent move before the next owner resumes. Check an independent entry
     and the original stage identity too.
+- date: '2026-12-19'
+  ref: A pause during embedding allowed other source edits, but a pause in the local
+    row index write still blocked them. Pause on both sides of publication with a
+    competing edit and a request for permanent erasure.
 ---
 
 An ordinary pass can commit its file result before it considers pending rows. A test that covers each call alone cannot tell whether another caller can make that result disappear or skip an explicitly requested row check. Pause on both sides of the handoff. Check the original reply, the replay under the same operation ID and the outstanding work in each store. An explicit sweep must reveal a refusal even when a separate file receipt can be recovered.

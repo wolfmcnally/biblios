@@ -600,11 +600,16 @@ def prune(shelf: Shelf, limit: int) -> None:
             _save(db, job)
 
 
-def _prepare(shelf: Shelf, identity, *, sweep: bool) -> None:
-    """Rebuild missing coverage. A full sweep also rechecks every accepted part."""
+def _prepare(shelf: Shelf, identity, control: CallControl, *, sweep: bool) -> None:
+    """Rebuild missing coverage. Called with the index writer held."""
     from biblios import core
 
-    with cleanup.writer(shelf.root), core._open_index(shelf, shelf.palace_store, identity) as conn:
+    with (
+        core._open_index(shelf, shelf.palace_store, identity) as conn,
+        cleanup.locked(shelf, control, "index"),
+    ):
+        control.check("index")
+        shelf._refuse_if_sealed()
         root = str(shelf.mirror_root.resolve())
         if conn.execute("SELECT 1 FROM files WHERE watch_root<>? LIMIT 1", (root,)).fetchone():
             raise ConsumerError("index-root-moved", stage="index")
@@ -806,17 +811,16 @@ def _publish(shelf: Shelf, job: _Job, identity, plan, vectors, control: CallCont
     if control.deadline is not None:
         timeout = min(timeout, max(0.0, control.deadline - time.monotonic()))
     try:
-        with (
-            writer_lock(shelf.palace_store, operation="row publication", timeout=timeout),
-            cleanup.locked(shelf, control, "index"),
-        ):
-            control.check("index", effect="uncertain")
-            if not _current(shelf, job):
-                return
-            shelf._refuse_if_sealed()
-            if identity != _identity(shelf):
-                raise ConsumerError("index-identity-mismatch", stage="index", effect="uncertain")
-            with core._open_index(shelf, shelf.palace_store, identity) as conn:
+        with writer_lock(shelf.palace_store, operation="row publication", timeout=timeout):
+            with cleanup.locked(shelf, control, "index"):
+                control.check("index", effect="uncertain")
+                if not _current(shelf, job):
+                    return
+                shelf._refuse_if_sealed()
+                if identity != _identity(shelf):
+                    raise ConsumerError(
+                        "index-identity-mismatch", stage="index", effect="uncertain"
+                    )
                 # Reclamation may have retired the previous path while we
                 # waited. Preserve its compaction result and renew the proof.
                 with cleanup.ledger(shelf.root, write=True) as db:
@@ -824,6 +828,9 @@ def _publish(shelf: Shelf, job: _Job, identity, plan, vectors, control: CallCont
                     if live != staged:
                         staged = replace(staged, dirty=live.dirty)
                         _save(db, staged)
+            # The index writer excludes disposal and another publication.
+            # A row edit may commit while Palace writes the previous version.
+            with core._open_index(shelf, shelf.palace_store, identity) as conn:
                 core.mark_accepted_ever(shelf.palace_store)
                 (shelf.palace_store / "consumer-readable.json").unlink(missing_ok=True)
                 commit_plan(
@@ -833,7 +840,9 @@ def _publish(shelf: Shelf, job: _Job, identity, plan, vectors, control: CallCont
                     raise ConsumerError(
                         "row-publication-incomplete", stage="index", effect="recovery-required"
                     )
-                _acknowledge(shelf, staged, indexed=True)
+            with cleanup.locked(shelf, control, "index"):
+                if _current(shelf, job):
+                    _acknowledge(shelf, staged, indexed=True)
     except WriterLockTimeout as error:
         raise ConsumerError("writer-busy", stage="index") from error
 
@@ -866,11 +875,16 @@ def reconcile(
     try:
         if not sweep:
             _discover(shelf, control)
+        with ExitStack() as index:
+            with cleanup.locked(shelf, control, "index"):
+                control.check("index")
+                shelf._refuse_if_sealed()
+                identity = _identity(shelf)
+                index.enter_context(cleanup.writer(shelf.root))
+            _prepare(shelf, identity, control, sweep=sweep)
         with cleanup.locked(shelf, control, "index"):
             control.check("index")
             shelf._refuse_if_sealed()
-            identity = _identity(shelf)
-            _prepare(shelf, identity, sweep=sweep)
             if drain:
                 # A writer can keep adding work faster than the provider can
                 # consume it. Bound this pass by the backlog at admission.
