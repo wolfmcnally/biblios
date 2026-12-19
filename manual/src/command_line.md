@@ -16,6 +16,8 @@ Save the settings shown in [Get Started](getting_started.md#use-the-library) as 
 ./bin/python -m biblios init --shelf my-shelf --config config/settings.yaml --config-root config --name notes
 ```
 
+Choose a missing path or an empty directory. If creation stops, wait for the creator to exit. Check the destination with `status` before retrying. An existing shelf cannot be replaced by `init`. With no published manifest, `init` can retry an interrupted creation. If it reports a conflict or requires recovery, keep the entire directory for the storage owner. The source distribution's `ADOPTION.md` describes how to handle private staging files.
+
 Store an existing file at a path inside the shelf:
 
 ```sh

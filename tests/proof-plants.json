@@ -773,6 +773,26 @@
       "with": "            if verified != \"not-live\":\n                self._withhold(entry_id, verified)"
     }
   },
+  "pytest:project/tests/test_shelf.py::test_init_recovery_requires_the_exact_unpublished_stores": {
+    "command": "./bin/test -n 0 'project/tests/test_shelf.py::test_init_recovery_requires_the_exact_unpublished_stores' -q --tb=short",
+    "defect": "Reclaim components by top-level name without verifying the moved inventory.",
+    "expect": "initialization reclaimed a changed store",
+    "plant": {
+      "path": "project/biblios/initialization.py",
+      "replace": "    if stage != _name(stage, inventory):",
+      "with": "    if not inventory:"
+    }
+  },
+  "pytest:project/tests/test_shelf.py::test_interrupted_init_preserves_its_destination": {
+    "command": "./bin/test -n 0 'project/tests/test_shelf.py::test_interrupted_init_preserves_its_destination' -q --tb=short",
+    "defect": "Create the missing destination before private preparation finishes.",
+    "expect": "failed initialization left a partial destination",
+    "plant": {
+      "path": "project/biblios/initialization.py",
+      "replace": "        stage.mkdir(parents=True)\n        yield stage",
+      "with": "        stage.mkdir(parents=True)\n        root.mkdir(parents=True)\n        yield stage"
+    }
+  },
   "pytest:project/tests/test_stack.py::test_dead_entry_hit_is_refused_and_reported_by_shelf": {
     "command": "./bin/test -n 0 'project/tests/test_stack.py::test_dead_entry_hit_is_refused_and_reported_by_shelf' -q",
     "defect": "Drop stale candidate diagnostics during the merged retrieval.",

@@ -8,9 +8,9 @@ from pathlib import Path
 
 import pytest
 
-from biblios import SHELF_SCHEMA, BibliosError, ShelfManifest, open_shelf
+from biblios import SHELF_SCHEMA, BibliosError, ShelfManifest, init_shelf, open_shelf
 from biblios.shelf import MANIFEST_NAME, NAMESPACE_LOCK
-from tests.support import make_shelf
+from tests.support import make_shelf, write_settings
 
 
 def test_init_creates_the_layout_and_declares_the_embedder_to_palace_only(tmp_path: Path) -> None:
@@ -31,6 +31,106 @@ def test_init_creates_the_layout_and_declares_the_embedder_to_palace_only(tmp_pa
         assert not any("embed" in key for key in manifest)
         assert not any("embed" in f.name for f in dataclasses.fields(ShelfManifest))
         assert shelf.ls() == []
+
+
+def test_interrupted_init_preserves_its_destination(tmp_path: Path, monkeypatch) -> None:
+    """A failed publication must not strand a half-shelf or replace a caller's directory."""
+    settings = write_settings(tmp_path / "config")
+    for existing in (False, True):
+        root = tmp_path / str(existing)
+        if existing:
+            root.mkdir(mode=0o700)
+            before = root.stat()
+        with monkeypatch.context() as fault:
+
+            def interrupt(*args):
+                raise OSError("publication interrupted")
+
+            fault.setattr(ShelfManifest, "write", interrupt)
+            with pytest.raises(OSError, match="publication interrupted"):
+                init_shelf(root, settings, name="unpublished")
+        assert root.exists() == existing and (not existing or not any(root.iterdir())), (
+            "failed initialization left a partial destination"
+        )
+        with init_shelf(root, settings, name="replacement") as shelf:
+            identity = shelf.shelf_id
+        with open_shelf(root) as reopened:
+            assert (reopened.shelf_id, reopened.revision, reopened.ls()) == (identity, 0, [])
+        if existing:
+            assert (root.stat().st_ino, root.stat().st_mode) == (before.st_ino, before.st_mode)
+
+
+def _interrupt_init(root: str, after: str) -> None:
+    import os
+
+    from biblios import cli, initialization
+
+    destination = Path(root)
+    move = initialization._rename
+
+    def interrupt(source, target, flag):
+        move(source, target, flag)
+        if target == destination / after:
+            os._exit(77)
+
+    initialization._rename = interrupt
+    config = destination.parent / "config"
+    cli.main(
+        [
+            "init",
+            "--shelf",
+            root,
+            "--name",
+            "original",
+            "--config",
+            str(config / "settings.yaml"),
+            "--config-root",
+            str(config),
+        ]
+    )
+
+
+def test_init_recovery_requires_the_exact_unpublished_stores(tmp_path: Path) -> None:
+    """After a worker dies, a foreign file or a published manifest must stop rollback."""
+    import os
+    import subprocess
+    import sys
+
+    settings = write_settings(tmp_path / "config")
+    for after in ("castle", MANIFEST_NAME):
+        root = (tmp_path / f"after-{after}").resolve()
+        root.mkdir()
+        child = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "from tests.test_shelf import _interrupt_init; import sys; "
+                "_interrupt_init(*sys.argv[1:])",
+                str(root),
+                after,
+            ],
+            env=dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1])),
+            timeout=30,
+        )
+        assert child.returncode == 77
+        if after == MANIFEST_NAME:
+            with pytest.raises(BibliosError):
+                init_shelf(root, settings, name="competitor")
+            with open_shelf(root) as owner:
+                assert owner.manifest.name == "original" and owner.revision == 0
+        else:
+            extra = root / "castle" / "independent"
+            extra.write_bytes(b"keep")
+            try:
+                init_shelf(root, settings, name="competitor").close()
+            except BibliosError:
+                pass
+            assert extra.exists() and extra.read_bytes() == b"keep", (
+                "initialization reclaimed a changed store"
+            )
+            extra.unlink()
+            with init_shelf(root, settings, name="retry") as owner:
+                assert owner.manifest.name == "retry" and owner.revision == 0
 
 
 def test_manifest_refuses_another_schema_and_bad_fields(tmp_path: Path) -> None:

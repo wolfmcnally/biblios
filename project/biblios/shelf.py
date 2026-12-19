@@ -1175,15 +1175,8 @@ def _session(root: Path, *, create: bool, read_only: bool = False) -> LocalSessi
     )
 
 
-def init_shelf(root: Path, settings: Settings, *, name: str, description: str = "") -> Shelf:
-    """Create a shelf at ``root`` and declare its embedding identity to Palace."""
-    root = Path(root).resolve()
-    root.mkdir(parents=True, exist_ok=True)
-    if any(root.iterdir()):
-        raise BibliosError(f"shelf directory is not empty: {root}")
-    manifest = ShelfManifest(shelf_id=_uuid(), name=name, description=description)
-    # The exclusive mkdir elects the initializer. Only publish the manifest
-    # after every store is ready, while holding the namespace writer lock.
+def _prepare_shelf(root: Path, settings: Settings, manifest: ShelfManifest) -> None:
+    """Build and close an empty shelf before any of its stores can be admitted."""
     castle_root = root / CASTLE_DIR
     castle_root.mkdir()
     ensure_store(castle_root)
@@ -1207,21 +1200,31 @@ def init_shelf(root: Path, settings: Settings, *, name: str, description: str = 
             protection={"kind": "unprotected"},
         ),
     )
-    handle = open_namespace(
+    with open_namespace(
         namespace_root,
         castle_root,
         LocalSession(namespace_root, castle_root, root / NAMESPACE_LOCK),
-    )
-    try:
+    ) as handle:
         shelf = Shelf(root, manifest, handle)
         write_watermark(shelf, shelf.revision)
-        sync_directory(store / "meta")
-        sync_directory(root.parent)
         manifest.write(root / MANIFEST_NAME)
-        return shelf
-    except BaseException:
-        handle.close()
-        raise
+
+
+def init_shelf(root: Path, settings: Settings, *, name: str, description: str = "") -> Shelf:
+    """Publish a complete new shelf, preserving an existing empty directory."""
+    from palace.index.embedder_config import PROVIDER_ENDPOINT
+    from palace.provider_config import assert_private_boundary
+
+    from biblios.initialization import staging
+
+    root = Path(root).resolve()
+    if settings.palace.embedding.provider == PROVIDER_ENDPOINT:
+        # The provider must admit the installed location as well as staging.
+        assert_private_boundary(store=root / PALACE_DIR, watch_roots=[])
+    manifest = ShelfManifest(shelf_id=_uuid(), name=name, description=description)
+    with staging(root) as stage:
+        _prepare_shelf(stage, settings, manifest)
+    return open_shelf(root)
 
 
 def _open_existing(opener: Callable[..., NamespaceHandle], root: Path, session) -> NamespaceHandle:

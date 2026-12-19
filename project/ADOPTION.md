@@ -2,6 +2,14 @@
 
 This guide describes the Biblios library. It combines the Castle namespace, Palace index and Drawbridge conversion. The surrounding application owns authentication, authorization, encryption, sandboxing and external publication.
 
+## Create a directory shelf
+
+Call `init_shelf(root, settings, name=...)` on a missing path or an empty directory. Keep the destination and its parents stable. A missing branch is built privately and published by a single no-replace rename. An existing directory keeps its identity, access rules and mount point. Under an exclusive directory lock, the writer installs the closed stores and publishes `shelf.json` last. Creation requires local directory locking, no-replace rename and file and directory sync.
+
+If a reply is lost, establish that the creator has stopped and inspect the destination. Open a published shelf and check its identity before using it. Another `init` cannot replace it. Without a manifest, retry creation. In an existing directory the retry can reclaim its private staging area and roll back installation of the exact unchanged empty stores. A changed component, a conflicting name or an older unmarked partial installation requires inspection by the storage owner. Preserve the directory on `initialization-recovery-required`. Never empty it to force a retry.
+
+A stopped creator of a missing branch can leave an unpublished `.biblios-new-*` directory beside it. It contains only creation inputs and empty stores. Treat it as private and confirm ownership and writer exit before separate disposal. Biblios never searches siblings for a shelf to adopt or delete.
+
 ## Bind existing storage
 
 Use `ShelfBinding` to declare one absolute domain root and five nonoverlapping roots within it: namespace, active Castle store, Markdown mirrors, Palace state and scratch. Bind the shelf ID, namespace ID and complete active Castle identity, including its epoch and generation. The active Castle root may be an explicitly supplied successor inside that domain. Do not point a binding at a retired predecessor or let another actor change ancestor directories, mounts or symlinks during its lifetime.
@@ -234,7 +242,7 @@ One frozen folder import, one subtree copy or one supported subtree removal has 
 | Create a table, insert, update, select columns and erase | Table creation uses a namespace operation. Row writes and column selection use Castle row receipts. A failed indexing notification after source commit leaves the receipt authoritative. |
 | Grant ingestion, mark dirty, update mirrors, reconcile files or rows, resume, cancel and discard stages | Per-entry or per-row work. Preserve the original operation and stage records. Recovery can finish accepted work independently. A batch may contain both committed and pending entries. |
 | Feed changes, reader checkpoints, settlement and cleanup | Derived state has its own transactions. Recheck status after an interruption. These records cannot authorize a source change. |
-| Initialize, seal and unseal | Initialization publishes the manifest last. Preserve an incomplete directory for inspection. A seal commits at its Castle snapshot. Unseal commits when the manifest changes to dynamic mode. Neither recovery nor unseal takes another snapshot. |
+| Initialize, seal and unseal | Creation publishes a complete directory or the final manifest in an existing directory. A seal commits at its Castle snapshot. Unseal commits when the manifest changes to dynamic mode. Neither recovery nor unseal takes another snapshot. |
 
 A local store change has a logical commit followed by recoverable physical disposal across stores. Physical disposal covers managed files, records and indexes under exclusive custody. Independent references, prior downloads, caller-held results, raw open file descriptors, exports, replicas, backups, filesystem snapshots, unallocated media, third-party services and application-owned logs or caches remain outside that boundary. Applications must separately invalidate their own copies and deduplicate any downstream audit by the committed operation identity.
 
