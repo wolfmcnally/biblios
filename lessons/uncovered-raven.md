@@ -18,6 +18,10 @@ occurrences:
   ref: The cancellation decision also writes a settled database. Forcing modified
     pages to disk before interrupting that transaction exercised rollback on the next
     owner open.
+- date: '2026-12-19'
+  ref: A process stopped after ordinary import preparation left the directory unavailable.
+    Calling explicit Castle recovery first hid the failure of the public owner open.
+    Exercise that open with both complete and incomplete staged content.
 ---
 
 Raising an exception on either side of a commit leaves a usable database. Terminating a disposable writer with uncommitted changes on disk left a rollback journal. An initial read-only query could prevent the owner from recovering the shelf. Exercise an interrupted transaction that actually writes pages, confirm the journal exists and use the public owner reopen before checking surviving data and completed rollback.

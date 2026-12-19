@@ -67,28 +67,23 @@ def _crash_import(directory: Path, boundary: str) -> None:
             document, default=lambda value: value.hex() if isinstance(value, bytes) else str(value)
         )
     )
-    original = (
-        transactions.content_io.publish
-        if boundary == "content"
-        else curation_module.execute_namespace
-    )
+    target, method = {
+        "prepared": (transactions, "prepare"),
+        "content": (transactions.content_io, "publish"),
+        "namespace": (curation_module, "execute_namespace"),
+    }[boundary]
+    original = getattr(target, method)
 
     def interrupt(*args, **kwargs):
         original(*args, **kwargs)
         os._exit(78)
 
-    if boundary == "content":
-        transactions.content_io.publish = interrupt
-    else:
-        curation_module.execute_namespace = interrupt
+    setattr(target, method, interrupt)
     fixture.bound.curate(request)
     raise AssertionError("curation interruption boundary was not reached")
 
 
-@pytest.mark.parametrize("boundary", ("content", "namespace"))
-def test_real_import_interruption_recovers_complete_original_request(
-    tmp_path: Path, boundary: str
-) -> None:
+def _interrupted_import(tmp_path: Path, boundary: str):
     child = subprocess.run(
         [
             sys.executable,
@@ -108,10 +103,6 @@ def test_real_import_interruption_recovers_complete_original_request(
     assert child.returncode == 78, "curation child missed durable boundary: " + child.stderr
     document = json.loads((tmp_path / "curation-input.json").read_text())
     binding = binding_from_document(document["binding"])
-    session = LocalSession(
-        binding.namespace_root, binding.castle_root, binding.root / "namespace.lock"
-    )
-    recovery = recover_namespace(binding.namespace_root, binding.castle_root, session, None)
     values = document["request"]
     action = values["action"]
     entries = []
@@ -124,6 +115,58 @@ def test_real_import_interruption_recovers_complete_original_request(
         values["expected_revision"],
         ImportFolder(action["parent_id"], tuple(entries)),
     )
+
+    return binding, request
+
+
+def test_directory_open_finishes_only_a_proven_import(tmp_path: Path) -> None:
+    """An exclusive directory owner can recover after the importer exits."""
+    from biblios import BoundShelf
+
+    for boundary in ("prepared", "content"):
+        binding, request = _interrupted_import(tmp_path / boundary, boundary)
+        manifest = binding.root / "shelf.json"
+        before = manifest.read_bytes()
+        # Opening an explicit binding has no authority to run recovery.
+        session = LocalSession(
+            binding.namespace_root, binding.castle_root, binding.root / "namespace.lock"
+        )
+        with pytest.raises(ConsumerError, match="namespace-storage-recovery-required"):
+            open_bound_shelf(replace(binding, ownership="owned"), session)
+
+        with open_shelf(binding.root) as fresh:
+            bound = BoundShelf(fresh.local_binding(), fresh)
+            status = bound.operation(request.operation_id)
+            if boundary == "prepared":
+                assert status.state == "rejected"
+                assert status.error_code == "namespace-input-unfrozen"
+                with pytest.raises(ConsumerError, match="namespace-input-unfrozen"):
+                    bound.curate(request)
+                assert not bound.files() and fresh.revision == request.expected_revision
+                assert manifest.read_bytes() == before
+            else:
+                assert status.state == "committed" and bound.curate(request).replayed
+                assert fresh.revision == request.expected_revision + 1
+                assert {row.path: bound.download(row.entry_id) for row in bound.files()} == {
+                    "folder/one.txt": b"one",
+                    "folder/two.txt": b"two",
+                }
+        with open_shelf(binding.root) as again:
+            assert (
+                BoundShelf(again.local_binding(), again).operation(request.operation_id) == status
+            )
+
+
+@pytest.mark.parametrize("boundary", ("content", "namespace"))
+def test_real_import_interruption_recovers_complete_original_request(
+    tmp_path: Path, boundary: str
+) -> None:
+    binding, request = _interrupted_import(tmp_path, boundary)
+    entries = request.action.entries
+    session = LocalSession(
+        binding.namespace_root, binding.castle_root, binding.root / "namespace.lock"
+    )
+    recovery = recover_namespace(binding.namespace_root, binding.castle_root, session, None)
 
     def check_files():
         with open_shelf(binding.root) as owner:

@@ -427,6 +427,16 @@
       "with": "            for name, db in checkpoint_stores(binding.palace_root)[:1]:"
     }
   },
+  "pytest:project/tests/test_consumer_curation.py::test_directory_open_finishes_only_a_proven_import": {
+    "command": "./bin/test -n 0 'project/tests/test_consumer_curation.py::test_directory_open_finishes_only_a_proven_import' -q --tb=short",
+    "defect": "Let an ordinary directory open refuse recoverable requests without consulting Castle recovery.",
+    "expect": "namespace-storage-recovery-required",
+    "plant": {
+      "path": "project/biblios/shelf.py",
+      "replace": "            handle = _open_dynamic(root, manifest)",
+      "with": "            handle = _open_existing(open_namespace, root, _session(root, create=False))"
+    }
+  },
   "pytest:project/tests/test_consumer_curation.py::test_real_import_interruption_recovers_complete_original_request[content]": {
     "command": "./bin/test -n 0 'project/tests/test_consumer_curation.py::test_real_import_interruption_recovers_complete_original_request[content]' -q --tb=short",
     "defect": "Require a locally stored fingerprint even when Castle has validated the original replay.",

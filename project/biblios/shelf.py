@@ -49,6 +49,7 @@ from castle.namespace import (
     open_namespace,
     open_namespace_readonly,
     read_namespace,
+    recover_namespace,
 )
 from castle.namespace_environment import LocalSession
 from castle.namespace_store import NamespaceHandle
@@ -1248,6 +1249,35 @@ def _open_existing(opener: Callable[..., NamespaceHandle], root: Path, session) 
         raise
 
 
+def _open_dynamic(root: Path, manifest: ShelfManifest) -> NamespaceHandle:
+    """Let Castle finish ordinary prepared requests under exclusive local ownership."""
+    from biblios.binding import validate_disposition
+
+    session = _session(root, create=False)
+    try:
+        return _open_existing(open_namespace, root, session)
+    except NamespaceError as error:
+        if error.code != "namespace-storage-recovery-required":
+            raise
+        # The failed open released its lock. Check the same directory and
+        # store again. Castle acquires the domain and coordinator locks itself
+        # and validates the saved operation before deciding its outcome.
+        with cleanup.writer(root):
+            if (
+                _seal_pending(root)
+                or ShelfManifest.read(root / MANIFEST_NAME) != manifest
+                or session.namespace_root != root / NAMESPACE_DIR
+                or session.cas_root != cleanup.active_root(root, manifest)
+            ):
+                raise
+            expected = read_store_identity(session.cas_root)
+            validate_disposition(root / PALACE_DIR, expected.epoch_id)
+            recovered = recover_namespace(session.namespace_root, session.cas_root, session, None)
+            if recovered.cas_binding != expected:
+                raise
+            return _open_existing(open_namespace, root, session)
+
+
 def open_shelf(root: Path) -> Shelf:
     """Open an existing shelf. Resolve a pending seal or unseal before admission.
     A complete seal opens read-only. An unmarked, incomplete seal still requires repair.
@@ -1276,7 +1306,7 @@ def open_shelf(root: Path) -> Shelf:
                 open_namespace_readonly, root, _session(root, create=False, read_only=True)
             )
         else:
-            handle = _open_existing(open_namespace, root, _session(root, create=False))
+            handle = _open_dynamic(root, manifest)
         try:
             current = ShelfManifest.read(root / MANIFEST_NAME)
             if (
