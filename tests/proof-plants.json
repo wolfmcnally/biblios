@@ -39,6 +39,16 @@
       "with": "            _finish_publication(shelf, intent)"
     }
   },
+  "pytest:project/tests/test_cleanup.py::test_delete_refuses_unsupported_index_durability_before_retirement": {
+    "command": "./bin/test -n 0 'project/tests/test_cleanup.py::test_delete_refuses_unsupported_index_durability_before_retirement' -q --tb=short",
+    "defect": "Open the index during retirement preflight without checking required write settings.",
+    "expect": "retired the namespace before checking index durability",
+    "plant": {
+      "path": "project/biblios/cleanup.py",
+      "replace": "            with closing(write_database(database, timeout=0)) as conn:",
+      "with": "            with closing(sqlite3.connect(database, timeout=0)) as conn:"
+    }
+  },
   "pytest:project/tests/test_cleanup.py::test_delete_serializes_retry_and_invalidates_open_listing": {
     "command": "./bin/test -n 0 'project/tests/test_cleanup.py::test_delete_serializes_retry_and_invalidates_open_listing' -q --tb=short",
     "defect": "Keep the original child listing across a committed deletion.",
@@ -47,6 +57,16 @@
       "path": "project/biblios/shelf.py",
       "replace": "if revision != self.revision:",
       "with": "if False:"
+    }
+  },
+  "pytest:project/tests/test_cleanup.py::test_delete_waits_for_the_compacted_index_directory": {
+    "command": "./bin/test -n 0 'project/tests/test_cleanup.py::test_delete_waits_for_the_compacted_index_directory' -q --tb=short",
+    "defect": "Remove the index directory sync after compaction.",
+    "expect": "acknowledged disposal without syncing the index directory",
+    "plant": {
+      "path": "project/biblios/history.py",
+      "replace": "        sync_directory(database.parent)",
+      "with": "        pass"
     }
   },
   "pytest:project/tests/test_cleanup.py::test_directory_delete_survives_process_death": {
@@ -219,6 +239,26 @@
       "with": "include_rows=True"
     }
   },
+  "pytest:project/tests/test_concurrency.py::test_a_deadline_reached_during_an_outstanding_call_waits_for_it[not-sent-pending]": {
+    "command": "./bin/test -n 0 'project/tests/test_concurrency.py::test_a_deadline_reached_during_an_outstanding_call_waits_for_it[not-sent-pending]' -q --tb=short",
+    "defect": "Classify a provider stop before any delivery as uncertain.",
+    "expect": "At index 0 diff: 'uncertain' != 'pending'",
+    "plant": {
+      "path": "project/biblios/core.py",
+      "replace": "            effect=\"none\" if outcome.definite else \"uncertain\",",
+      "with": "            effect=\"uncertain\","
+    }
+  },
+  "pytest:project/tests/test_concurrency.py::test_a_deadline_reached_during_an_outstanding_call_waits_for_it[unknown-uncertain]": {
+    "command": "./bin/test -n 0 'project/tests/test_concurrency.py::test_a_deadline_reached_during_an_outstanding_call_waits_for_it[unknown-uncertain]' -q --tb=short",
+    "defect": "Classify an uncertain provider stop as a definite failure.",
+    "expect": "At index 0 diff: 'pending' != 'uncertain'",
+    "plant": {
+      "path": "project/biblios/core.py",
+      "replace": "            effect=\"none\" if outcome.definite else \"uncertain\",",
+      "with": "            effect=\"none\","
+    }
+  },
   "pytest:project/tests/test_concurrency.py::test_outcomes_keep_entry_order_when_a_later_entry_settles_first": {
     "defect": "Count a refused caller intent as covered by full discovery.",
     "expect": "a refused entry was counted as covered",
@@ -245,6 +285,16 @@
       "path": "project/biblios/core.py",
       "replace": "    if mirror_sha256 is not None:\n        identity.append(mirror_sha256)",
       "with": "    if False:\n        identity.append(mirror_sha256)"
+    }
+  },
+  "pytest:project/tests/test_consumer_binding.py::test_readonly_checkpoint_binds_both_databases_before_any_open": {
+    "command": "./bin/test -n 0 'project/tests/test_consumer_binding.py::test_readonly_checkpoint_binds_both_databases_before_any_open' -q --tb=short",
+    "defect": "Check only the first database of the existing checkpoint.",
+    "expect": "admitted missing accepted state",
+    "plant": {
+      "path": "project/biblios/binding.py",
+      "replace": "            for name, db in checkpoint_stores(binding.palace_root):",
+      "with": "            for name, db in checkpoint_stores(binding.palace_root)[:1]:"
     }
   },
   "pytest:project/tests/test_consumer_curation.py::test_real_import_interruption_recovers_complete_original_request[content]": {
@@ -375,6 +425,36 @@
       "path": "project/biblios/core.py",
       "replace": "                if prepared.action == \"remove\" and prepared.grant is not None:",
       "with": "                if False:"
+    }
+  },
+  "pytest:project/tests/test_core.py::test_derived_transactions_require_durability_before_their_first_write": {
+    "command": "./bin/test -n 0 'project/tests/test_core.py::test_derived_transactions_require_durability_before_their_first_write' -q --tb=short",
+    "defect": "Allow the upstream schema bootstrap to lower synchronous to NORMAL.",
+    "expect": "weaker derived transactions",
+    "plant": {
+      "path": "project/biblios/core.py",
+      "replace": "        conn.set_authorizer(_keep_durability)",
+      "with": "        conn.set_authorizer(None)"
+    }
+  },
+  "pytest:project/tests/test_core.py::test_reader_settlement_reports_only_durable_progress": {
+    "command": "./bin/test -n 0 'project/tests/test_core.py::test_reader_settlement_reports_only_durable_progress' -q --tb=short",
+    "defect": "Acknowledge a settled journal mode without flushing the database directory.",
+    "expect": "reported a failed sync as settled",
+    "plant": {
+      "path": "project/biblios/progress.py",
+      "replace": "    sync_directory(db.parent)\n    return \"settled\", None",
+      "with": "    return \"settled\", None"
+    }
+  },
+  "pytest:project/tests/test_core.py::test_retry_cannot_treat_an_existing_index_as_a_completed_flush": {
+    "command": "./bin/test -n 0 'project/tests/test_core.py::test_retry_cannot_treat_an_existing_index_as_a_completed_flush' -q --tb=short",
+    "defect": "Rethrow a failed derived directory sync without its typed recovery classification.",
+    "expect": "lost the recovery effect on a failed flush",
+    "plant": {
+      "path": "project/biblios/derived.py",
+      "replace": "        except OSError as error:\n            raise ConsumerError(\n                \"durability-unavailable\", stage=\"index\", effect=\"recovery-required\"\n            ) from error",
+      "with": "        except OSError:\n            raise"
     }
   },
   "pytest:project/tests/test_core.py::test_without_a_record_replay_is_exact_or_refuses_an_ambiguous_root": {

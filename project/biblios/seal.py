@@ -30,7 +30,13 @@ from castle.namespace import (
 from castle.store_state import StoreIdentity, read_store_identity
 
 from biblios import cleanup, row_index
-from biblios.control import ConsumerError, durable_writes, save_checkpoint, sync_directory
+from biblios.control import (
+    ConsumerError,
+    journal_files,
+    save_checkpoint,
+    sync_directory,
+    write_database,
+)
 from biblios.errors import BibliosError, IndexLagError
 from biblios.progress import (
     diagnose,
@@ -454,9 +460,9 @@ def verify_seal(shelf: Shelf) -> VerifyReport:
                 problems.append(f"index journal is {mode!r}, not the rollback journal")
     if record.schema == _TABLE_SEAL:
         for name in (cleanup._LEDGER, "namespace/namespace.sqlite"):
-            if _sidecars(shelf.root / name) or (shelf.root / (name + "-journal")).exists():
+            if journal_files(shelf.root / name):
                 problems.append(f"sealed sidecar present for {name}")
-    for sidecar in _sidecars(db):
+    for sidecar in journal_files(db):
         problems.append(f"index sidecar present: {sidecar.name}")
     return VerifyReport(ok=not problems, problems=tuple(problems))
 
@@ -547,9 +553,8 @@ def _set_journal(db: Path, mode: str) -> None:
     switch must leave no ``-wal`` or ``-shm`` file. Into ``wal``: the mode Palace's writers
     expect.
     """
-    connection = sqlite3.connect(db, timeout=5.0, isolation_level=None)
+    connection = write_database(db)
     try:
-        durable_writes(connection)
         if mode == "delete":
             busy, _, _ = connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
             if busy:
@@ -559,14 +564,9 @@ def _set_journal(db: Path, mode: str) -> None:
         connection.close()
     if result != mode:
         raise BibliosError(f"could not switch the index journal to {mode}: {result!r}")
-    if mode == "delete" and (left := _sidecars(db)):
+    if mode == "delete" and (left := journal_files(db)):
         raise BibliosError(f"index sidecars remain after the switch: {[p.name for p in left]}")
-
-
-def _sidecars(db: Path) -> list[Path]:
-    return [
-        p for p in (db.with_name(db.name + "-wal"), db.with_name(db.name + "-shm")) if p.exists()
-    ]
+    sync_directory(db.parent)
 
 
 def _digest(path: Path) -> str:

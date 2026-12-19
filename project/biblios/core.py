@@ -15,6 +15,7 @@ import contextvars
 import hashlib
 import json
 import math
+import os
 import sqlite3
 import struct
 import tempfile
@@ -34,9 +35,10 @@ from biblios.control import (
     CallControl,
     ConsumerError,
     controlled,
-    durable_writes,
     provider_outcome,
     provider_throttled,
+    sync_directory,
+    write_database,
 )
 from biblios.derived import (
     ACCEPTED_MARKER,
@@ -5211,21 +5213,41 @@ def _answer(call, control: CallControl, stage):
     return value
 
 
+def _keep_durability(action: int, key: str | None, value: str | None, *_: object) -> int:
+    # Palace's bootstrap asks for NORMAL even when the caller has already
+    # required EXTRA. Keep the caller's stronger setting throughout schema creation.
+    if action == sqlite3.SQLITE_PRAGMA and key == "synchronous" and value == "NORMAL":
+        return sqlite3.SQLITE_IGNORE
+    return sqlite3.SQLITE_OK
+
+
 def _open_index(shelf, root: Path, identity: EmbeddingIdentity):
+    from palace.index.config import schema_version_path
     from palace.index.schema import assert_identity, init_db
 
     db = shelf.chunks_db
     db.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(db, isolation_level=None)
+    conn = write_database(db)
     try:
-        import sqlite_vec
-
-        conn.enable_load_extension(True)
-        sqlite_vec.load(conn)
-        conn.enable_load_extension(False)
-        init_db(conn, store=root)
-        durable_writes(conn)
+        conn.set_authorizer(_keep_durability)
+        try:
+            init_db(conn, store=root)
+        finally:
+            conn.set_authorizer(None)
         assert_identity(conn, identity)
+        # Presence alone cannot distinguish a completed bootstrap from one
+        # whose names are visible but whose last sync failed.
+        marker = schema_version_path(root)
+        try:
+            with marker.open("rb") as stream:
+                os.fsync(stream.fileno())
+            sync_directory(marker.parent)
+            sync_directory(db.parent)
+            sync_directory(root)
+        except OSError as error:
+            raise ConsumerError(
+                "durability-unavailable", stage="index", effect="recovery-required"
+            ) from error
     except BaseException:
         conn.close()
         raise

@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 
+from biblios import ConsumerError, open_shelf
 from biblios.consumer import BoundShelf
 from biblios.core import BringCurrentRequest, StageRefused, bring_current
 from biblios.pipeline import ConsumerPipeline
@@ -249,6 +250,98 @@ def test_without_a_record_replay_is_exact_or_refuses_an_ambiguous_root(shelf):
     assert sorted(entry.path for entry in shelf.files()) == paths
 
 
+def test_derived_transactions_require_durability_before_their_first_write(shelf, monkeypatch):
+    """Check real connections during schema setup, index writes, settlement and disposal."""
+    from biblios.derived import DERIVED_NAME, VOLATILE_NAME
+
+    owner, settings = shelf
+    watched = {DERIVED_NAME, VOLATILE_NAME, owner.chunks_db.name}
+    connect = sqlite3.connect
+    observed = set()
+    weak = set()
+
+    class Witness(sqlite3.Connection):
+        def execute(self, sql, *args):
+            statement = sql.strip().upper()
+            if statement.startswith(
+                (
+                    "CREATE ",
+                    "INSERT ",
+                    "UPDATE ",
+                    "DELETE ",
+                    "COMMIT",
+                    "PRAGMA JOURNAL_MODE=",
+                    "PRAGMA WAL_CHECKPOINT(",
+                )
+            ):
+                database = Path(super().execute("PRAGMA database_list").fetchone()[2]).name
+                if database in watched:
+                    observed.add((step, database))
+                    mode = super().execute("PRAGMA synchronous").fetchone()
+                    full = super().execute("PRAGMA fullfsync").fetchone()
+                    if (mode, full) != ((3,), (1,)):
+                        weak.add((step, database, statement.split()[0], mode, full))
+            return super().execute(sql, *args)
+
+    def capture(*args, **kwargs):
+        kwargs.setdefault("factory", Witness)
+        return connect(*args, **kwargs)
+
+    monkeypatch.setattr(sqlite3, "connect", capture)
+    bound = BoundShelf(owner.local_binding(), owner)
+    step = "build"
+    owner.add("a.txt", b"original searchable note")
+    owner.reconcile(settings, embedder=HashEmbedder())
+    step = "checkpoint"
+    bound.checkpoint()
+    step = "settle"
+    assert bound.settle_for_readers().state == "settled"
+    step = "remove"
+    owner.remove("a.txt")
+    assert all(
+        (name, owner.chunks_db.name) in observed for name in ("build", "checkpoint", "settle")
+    )
+    assert {("remove", DERIVED_NAME), ("remove", VOLATILE_NAME)} <= observed
+    assert not weak, f"weaker derived transactions: {sorted(weak)}"
+
+
+def test_retry_cannot_treat_an_existing_index_as_a_completed_flush(tmp_path, monkeypatch):
+    """An interrupted first open can leave its names visible despite a failed sync."""
+    import os
+
+    owner, settings = make_shelf(tmp_path)
+    with owner:
+        entry = owner.add("a.txt", b"surviving stored bytes").entry_id
+    real = os.fsync
+
+    def fail_index_sync(fd):
+        if index.is_dir() and os.path.samestat(index.stat(), os.fstat(fd)):
+            raise OSError("index directory could not be synced")
+        real(fd)
+
+    for index in (owner.palace_store, owner.chunks_db.parent):
+        for _ in range(2):
+            with open_shelf(owner.root) as fresh, monkeypatch.context() as fault:
+                fault.setattr(os, "fsync", fail_index_sync)
+                try:
+                    result = fresh.reconcile(settings, embedder=HashEmbedder())
+                except ConsumerError as error:
+                    observed = error.effect, error.code
+                except OSError as error:
+                    raise AssertionError("lost the recovery effect on a failed flush") from error
+                else:
+                    outcome = result.outcome(entry)
+                    observed = outcome.outcome, outcome.code
+                assert observed == ("recovery-required", "durability-unavailable"), (
+                    "accepted an index without a successful directory sync"
+                )
+                assert fresh.download(entry) == b"surviving stored bytes"
+
+    with open_shelf(owner.root) as fresh:
+        fresh.reconcile(settings, embedder=HashEmbedder())
+        assert "surviving stored bytes" in fresh.read(entry).text
+
+
 def test_settle_leaves_both_stores_openable_read_only_with_no_sidecars(shelf):
     import sqlite3
 
@@ -273,6 +366,46 @@ def test_settle_leaves_both_stores_openable_read_only_with_no_sidecars(shelf):
     shelf.add("notes/b.md", b"# B\n\nmore\n")
     assert list(_paths(shelf.reconcile(settings, embedder=embedder)).values()) == ["searchable"]
     assert (shelf.palace_store / DERIVED_NAME).read_bytes()[18:20] == b"\x02\x02"
+
+
+def test_reader_settlement_reports_only_durable_progress(shelf, monkeypatch):
+    """A failed second directory sync must not hide the first settled store."""
+    from biblios import progress
+    from biblios.derived import DERIVED_NAME
+
+    owner, settings = shelf
+    owner.add("a.txt", b"index before settlement")
+    owner.reconcile(settings, embedder=HashEmbedder())
+    bound = BoundShelf(owner.local_binding(), owner)
+    sync = progress.sync_directory
+
+    def fail(directory):
+        if directory == owner.palace_store:
+            raise OSError("lost directory sync")
+        sync(directory)
+
+    with monkeypatch.context() as fault:
+        fault.setattr(progress, "sync_directory", fail)
+        partial = bound.settle_for_readers()
+        assert (partial.state, partial.settled_stores, partial.store) == (
+            "unavailable",
+            (owner.chunks_db.name,),
+            DERIVED_NAME,
+        ), "reported a failed sync as settled"
+        with pytest.raises(ConsumerError) as refused:
+            bound.checkpoint()
+        assert refused.value.effect == "recovery-required"
+        assert not (owner.palace_store / "consumer-readable.json").exists()
+    assert bound.settle_for_readers().state == "settled"
+    assert bound.checkpoint().revision == owner.revision
+    journal = owner.chunks_db.with_name(owner.chunks_db.name + "-journal")
+    journal.touch()
+    leftover = bound.settle_for_readers()
+    assert (leftover.state, leftover.store, leftover.settled_stores) == (
+        "busy",
+        owner.chunks_db.name,
+        (),
+    ), "reported a database with a rollback journal as settled"
 
 
 def test_a_busy_store_reports_a_partial_settle_and_a_retry_completes_it(shelf):

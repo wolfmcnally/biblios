@@ -10,17 +10,24 @@ found every live entry accepted and current; ordinary status never evaluates it 
 
 from __future__ import annotations
 
+import hashlib
 import json
 import sqlite3
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from palace.index.schema import read_identity
 
-from biblios.control import save_checkpoint, sync_directory
+from biblios.control import (
+    ConsumerError,
+    journal_files,
+    save_checkpoint,
+    sync_directory,
+    write_database,
+)
 from biblios.errors import BibliosError
 
 if TYPE_CHECKING:
@@ -206,6 +213,28 @@ def _imported(shelf: Shelf) -> bool:
         store.close()
 
 
+def checkpoint_stores(root: Path) -> tuple[tuple[str, Path], ...]:
+    """The same two accepted databases are settled, published and checked on admission."""
+    from palace.index.config import chunks_db_path
+
+    from biblios.derived import DERIVED_NAME
+
+    return (("database_sha256", chunks_db_path(root)), ("derived_sha256", root / DERIVED_NAME))
+
+
+def readable_digest(db: Path) -> str | None:
+    """Reject a live journal before SQLite can open it or create reader sidecars."""
+    if journal_files(db):
+        raise ConsumerError("readable-checkpoint-required", stage="binding")
+    if not db.is_file():
+        return None
+    with db.open("rb") as stream:
+        if stream.read(20)[18:20] != b"\x01\x01":
+            raise ConsumerError("readable-checkpoint-required", stage="binding")
+        stream.seek(0)
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
 def prepare_readable(shelf: Shelf) -> IndexStatus:
     """Writer-only dynamic checkpoint of both accepted stores, without sealing.
 
@@ -213,31 +242,21 @@ def prepare_readable(shelf: Shelf) -> IndexStatus:
     Palace writer admission, and no other connection to the accepted store is open.
     An unresolved stage never blocks it: each entry's accepted predecessor is served.
     """
-    import hashlib
-
-    from biblios.control import ConsumerError
-    from biblios.derived import DERIVED_NAME
-
     shelf._refuse_if_sealed()
     status, expected, withheld = diagnose(shelf)
     if {k: v for k, v in indexed_files(shelf).items() if k not in withheld} != expected:
         raise ConsumerError("index-membership-mismatch", stage="index")
-    derived = shelf.palace_store / DERIVED_NAME
     digests: dict[str, str | None] = {}
-    for name, db in (("database_sha256", shelf.chunks_db), ("derived_sha256", derived)):
-        if not db.is_file():
-            digests[name] = None
-            continue
-        connection = sqlite3.connect(db)
-        try:
-            checked = connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
-            if checked[0] != 0:
-                raise ConsumerError("checkpoint-busy", stage="index")
-            if connection.execute("PRAGMA journal_mode=DELETE").fetchone()[0] != "delete":
-                raise ConsumerError("checkpoint-failed", stage="index")
-        finally:
-            connection.close()
-        digests[name] = hashlib.sha256(db.read_bytes()).hexdigest()
+    for name, db in checkpoint_stores(shelf.palace_store):
+        if db.is_file():
+            state, cause = _settle_one(db, timeout=5.0)
+            if state == "busy":
+                raise ConsumerError("checkpoint-busy", stage="index") from cause
+            if state != "settled":
+                raise ConsumerError(
+                    "checkpoint-failed", stage="index", effect="recovery-required"
+                ) from cause
+        digests[name] = readable_digest(db)
     marker = shelf.palace_store / "consumer-readable.json"
     document = {
         "revision": status.revision,
@@ -415,24 +434,22 @@ class SettleResult:
     cause: sqlite3.Error | None = None
 
 
-def _settle_one(db: Path) -> tuple[str, sqlite3.Error | None]:
+def _settle_one(db: Path, *, timeout: float = 0) -> tuple[str, sqlite3.Error | None]:
     try:
-        connection = sqlite3.connect(db, timeout=0)
+        with closing(write_database(db, timeout=timeout)) as connection:
+            checked = connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+            if checked[0] != 0:
+                return "busy", None
+            if connection.execute("PRAGMA journal_mode=DELETE").fetchone()[0] != "delete":
+                return "busy", None
     except sqlite3.Error as error:
+        if getattr(error, "sqlite_errorcode", 0) & 0xFF in (
+            sqlite3.SQLITE_BUSY,
+            sqlite3.SQLITE_LOCKED,
+        ):
+            return "busy", error
         return "unavailable", error
-    try:
-        checked = connection.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
-        if checked[0] != 0:
-            return "busy", None
-        if connection.execute("PRAGMA journal_mode=DELETE").fetchone()[0] != "delete":
-            return "busy", None
-    except sqlite3.OperationalError as error:
-        return "busy", error
-    except sqlite3.Error as error:
-        return "unavailable", error
-    finally:
-        connection.close()
-    if any(db.with_name(db.name + suffix).exists() for suffix in ("-wal", "-shm")):
+    if journal_files(db):
         return "busy", None
     sync_directory(db.parent)
     return "settled", None
@@ -445,14 +462,16 @@ def settle_for_readers(shelf: Shelf) -> SettleResult:
     no file hash. The next write-mode open returns each store to write-ahead logging.
     Nothing here is admission authority: a reader's caller-signed evidence decides that.
     """
-    from biblios.derived import DERIVED_NAME
-
     revision = shelf.revision
     done: list[str] = []
-    for db in (shelf.chunks_db, shelf.palace_store / DERIVED_NAME):
+    for _, db in checkpoint_stores(shelf.palace_store):
         if not db.is_file():
             continue
-        state, cause = _settle_one(db)
+        try:
+            state, cause = _settle_one(db)
+        except (ConsumerError, OSError):
+            # A refused durability setting or failed flush is not a busy reader.
+            state, cause = "unavailable", None
         if state != "settled":
             return SettleResult(state, revision, tuple(done), db.name, cause)
         done.append(db.name)

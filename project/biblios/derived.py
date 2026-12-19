@@ -32,7 +32,7 @@ from pathlib import Path
 
 from castle.namespace import MutationResult, canonical_bytes
 
-from biblios.control import ConsumerError, durable_writes, sync_directory
+from biblios.control import ConsumerError, sync_directory, write_database
 
 SCHEMA_VERSION = 1
 DERIVED_NAME = "biblios.sqlite"
@@ -45,9 +45,7 @@ def mark_accepted_ever(palace_root: Path) -> None:
     may hold accepted state. Monotonic: it is never removed, so a crash after it reads as
     a shelf whose missing index needs recovery, never as one that was never built."""
     marker = palace_root / ACCEPTED_MARKER
-    if marker.is_file():
-        return
-    descriptor = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o644)
+    descriptor = os.open(marker, os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW, 0o644)
     try:
         os.fsync(descriptor)
     finally:
@@ -386,10 +384,10 @@ def _connect(path: Path, schema: tuple[str, ...], *, read_only: bool) -> sqlite3
         conn = sqlite3.connect(f"file:{path}?mode=ro", uri=True, isolation_level=None)
         return conn
     path.parent.mkdir(parents=True, exist_ok=True)
-    conn = sqlite3.connect(path, isolation_level=None)
+    conn = write_database(path)
     try:
-        conn.execute("PRAGMA journal_mode=WAL")
-        durable_writes(conn)
+        if conn.execute("PRAGMA journal_mode=WAL").fetchone() != ("wal",):
+            raise ConsumerError("journal-mode-unsupported", stage="index")
         conn.execute("PRAGMA foreign_keys=ON")
         conn.execute("BEGIN IMMEDIATE")
         for statement in schema:
@@ -403,6 +401,12 @@ def _connect(path: Path, schema: tuple[str, ...], *, read_only: bool) -> sqlite3
         if schema is _VOLATILE_SCHEMA:
             _index_grants(conn, path.parent)
         conn.execute("COMMIT")
+        try:
+            sync_directory(path.parent)
+        except OSError as error:
+            raise ConsumerError(
+                "durability-unavailable", stage="index", effect="recovery-required"
+            ) from error
     except BaseException:
         conn.close()
         raise

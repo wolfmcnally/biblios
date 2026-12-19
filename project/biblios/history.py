@@ -44,6 +44,7 @@ from biblios.control import (
     durable_writes,
     save_checkpoint,
     sync_directory,
+    write_database,
 )
 
 if TYPE_CHECKING:
@@ -369,7 +370,7 @@ def _dispose_stores(binding: ShelfBinding, selected, contents) -> None:
             _compact(store.conn)
     volatile_file = binding.palace_root / VOLATILE_NAME
     if (selected or contents) and volatile_file.is_file():
-        with closing(sqlite3.connect(volatile_file, isolation_level=None)) as conn:
+        with closing(write_database(volatile_file)) as conn:
             if selected:
                 with transaction(conn):
                     for table in (
@@ -664,7 +665,7 @@ def _scrub_identifiers(binding: ShelfBinding, selected, contents, receipts=()) -
         return
     derived = binding.palace_root / DERIVED_NAME
     if derived.is_file():
-        with closing(sqlite3.connect(derived, isolation_level=None)) as conn:
+        with closing(write_database(derived)) as conn:
             marks = ",".join("?" * len(sources))
             with transaction(conn):
                 if sources:
@@ -702,7 +703,7 @@ def _scrub_identifiers(binding: ShelfBinding, selected, contents, receipts=()) -
             _compact(conn)
     volatile = binding.palace_root / VOLATILE_NAME
     if volatile.is_file():
-        with closing(sqlite3.connect(volatile, isolation_level=None)) as conn:
+        with closing(write_database(volatile)) as conn:
             with transaction(conn):
                 if sources:
                     marks = ",".join("?" * len(sources))
@@ -834,8 +835,8 @@ def _finish(binding: ShelfBinding, document: dict, epoch_id: str):
 
 def _compact(conn: sqlite3.Connection) -> None:
     """No selected bytes may survive in a write-ahead log or in free pages."""
-    durable_writes(conn)
-    conn.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    if conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]:
+        raise ConsumerError("checkpoint-busy", stage="history", effect="recovery-required")
     if conn.execute("PRAGMA journal_mode=DELETE").fetchone()[0] != "delete":
         raise ConsumerError("checkpoint-failed", stage="history", effect="recovery-required")
     conn.execute("VACUUM")
@@ -988,6 +989,9 @@ def _retire_index(binding: ShelfBinding, files, *, tables=(), rows=()) -> None:
                 )
         finally:
             connection.close()
+        # The journal and sidecars are in index/, one level below the
+        # Palace directory whose name changes the cleanup ledger covers.
+        sync_directory(database.parent)
 
 
 def _disposition(binding: ShelfBinding, document: dict) -> tuple[str, ...]:
@@ -1058,7 +1062,7 @@ def _dispose_versions(binding: ShelfBinding, pairs) -> None:
     database = binding.palace_root / DERIVED_NAME
     if not pairs or not database.is_file():
         return
-    with closing(sqlite3.connect(database, isolation_level=None)) as conn:
+    with closing(write_database(database)) as conn:
         with transaction(conn):
             for entry, old in pairs.items():
                 conn.executemany(

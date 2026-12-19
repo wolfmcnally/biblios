@@ -6,7 +6,6 @@ This interface does not sandbox supplied Python providers.
 
 from __future__ import annotations
 
-import hashlib
 import json
 from dataclasses import dataclass
 from pathlib import Path
@@ -23,6 +22,7 @@ from castle.store_state import StoreIdentity
 from palace.index.s3vectors import BACKEND_SQLITE_VEC, load_vector_backend_config
 
 from biblios.control import ConsumerError, ShelfView
+from biblios.progress import checkpoint_stores, readable_digest
 from biblios.shelf import MANIFEST_NAME, Shelf, ShelfManifest, _seal_pending
 
 if TYPE_CHECKING:
@@ -78,6 +78,7 @@ class ShelfBinding:
             "meta",
             "index",
             "meta/embedder.toml",
+            "meta/schema-version",
             "meta/vector-backend.toml",
             "meta/index-writer.lock",
             "index/chunks.sqlite",
@@ -164,21 +165,15 @@ def validate_handle(binding: ShelfBinding, handle: NamespaceHandle) -> ShelfView
         validate_disposition(binding.palace_root, info.cas.epoch_id)
         checkpoint_file = binding.palace_root / "consumer-readable.json"
         database = binding.palace_root / "index" / "chunks.sqlite"
+        checkpoint = None
         if checkpoint_file.is_file():
             checkpoint = json.loads(checkpoint_file.read_text())
             if checkpoint["database_sha256"] is not None and not database.is_file():
                 raise ConsumerError("index-missing", stage="binding", effect="recovery-required")
         if binding.access == "read-only":
-            if database.is_file():
-                # Inspect the header before any SQLite reader can create WAL sidecars.
-                with database.open("rb") as stream:
-                    header = stream.read(20)
-                marker = json.loads((binding.palace_root / "consumer-readable.json").read_text())
-                if (
-                    header[18:20] != b"\x01\x01"
-                    or marker["database_sha256"]
-                    != hashlib.sha256(database.read_bytes()).hexdigest()
-                ):
+            for name, db in checkpoint_stores(binding.palace_root):
+                expected = None if checkpoint is None else checkpoint[name]
+                if expected != readable_digest(db):
                     raise ConsumerError("readable-checkpoint-required", stage="binding")
         return ShelfView(
             binding.shelf_id,

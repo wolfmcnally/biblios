@@ -6,7 +6,7 @@ The Biblios library can operate a shelf inside storage and provider lifetimes ow
 
 Declare a `ShelfBinding` with the shelf's absolute domain, separate namespace, active Castle, mirror, Palace and scratch roots, plus exact shelf/namespace/storage identities. Bind one admitted existing Castle handle with `bind_shelf`, or open one existing handle through your supplied session with `open_bound_shelf`. Choose borrowed or owned handle lifetime explicitly. Biblios neither initializes a missing shelf nor silently recovers one during opening.
 
-Keep mounts and ancestor directories stable until close. Read-only access is available for a dynamic shelf after its writer finishes derivation, publishes a readable checkpoint and closes. It does not require sealing. Missing, corrupt, retired or unfinished storage is an error, not an empty shelf. Only the local SQLite vector backend is admitted in this interface.
+Keep mounts and ancestor directories stable until close. For read-only access to a dynamic shelf, finish derivation, call the writer's `checkpoint()` and close all handles. No seal is required. Both the chunk index and the accepted derived database must match that checkpoint, with no outstanding journal files. If preparation stopped partway, resolve the storage error or close competing readers and retry the writer's checkpoint. A reader cannot finish the preparation. Only the local SQLite vector backend is admitted in this interface.
 
 ## Keep the original request
 

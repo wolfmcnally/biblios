@@ -191,6 +191,43 @@ def test_dynamic_readonly_read_and_refused_write_create_no_sidecars(tmp_path: Pa
         fixture.close()
 
 
+def test_readonly_checkpoint_binds_both_databases_before_any_open(tmp_path: Path) -> None:
+    """A matching chunk file cannot vouch for lost, unsettled or changed accepted state."""
+    import sqlite3
+    from contextlib import closing
+
+    from biblios.derived import DERIVED_NAME
+    from tests.consumer_fixtures import indexed_fixture
+
+    fixture = indexed_fixture(tmp_path)
+    try:
+        fixture.bound.checkpoint()
+        fixture.close()
+        database = fixture.binding.palace_root / DERIVED_NAME
+        original = database.read_bytes()
+        for broken in ("missing", "changed", "wal"):
+            if broken == "missing":
+                database.unlink()
+            else:
+                with closing(sqlite3.connect(database, isolation_level=None)) as conn:
+                    if broken == "changed":
+                        conn.execute("UPDATE entries SET served_seq=served_seq+2")
+                    else:
+                        conn.execute("PRAGMA journal_mode=WAL")
+            before = inventory(fixture.binding.root)
+            try:
+                fixture.reopen(read_only=True).close()
+            except ConsumerError as error:
+                assert error.code == "readable-checkpoint-required"
+            else:
+                raise AssertionError(f"admitted {broken} accepted state")
+            assert inventory(fixture.binding.root) == before
+            database.write_bytes(original)
+        assert fixture.reopen(read_only=True).status().searchable == 1
+    finally:
+        fixture.close()
+
+
 def _rebuilt(tmp_path: Path):
     """Two entries indexed, then the whole derived store deleted while the mirrors and
     Castle survive, and the shelf bound again (the lost-store rebuild)."""

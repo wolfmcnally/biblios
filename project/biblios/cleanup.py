@@ -43,6 +43,7 @@ from biblios.control import (
     durable_writes,
     save_checkpoint,
     sync_directory,
+    write_database,
 )
 from biblios.errors import BibliosError
 
@@ -222,7 +223,7 @@ def _ready(palace: Path, mirror: Path) -> None:
         if not database.is_file():
             continue
         try:
-            with closing(sqlite3.connect(database, timeout=0)) as conn:
+            with closing(write_database(database, timeout=0)) as conn:
                 conn.execute("PRAGMA locking_mode=EXCLUSIVE")
                 conn.execute("BEGIN EXCLUSIVE")
                 conn.rollback()

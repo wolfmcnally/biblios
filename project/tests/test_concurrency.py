@@ -777,8 +777,6 @@ def test_a_deadline_reached_during_an_outstanding_call_waits_for_it(tmp_path, de
     was sent, or as definite when an earlier attempt may have been processed."""
     from palace.index import ProviderCallError
 
-    # Long enough for conversion and planning to finish before the call is sent.
-    deadline = time.monotonic() + 2.5
     finished: list[float] = []
 
     def late() -> None:
@@ -808,6 +806,8 @@ def test_a_deadline_reached_during_an_outstanding_call_waits_for_it(tmp_path, de
         )
         caller = _Owner()
         with caller.owner:
+            # Start the deadline for the operation itself, after all fixture writes.
+            deadline = time.monotonic() + 2.5
             result = bring_current(
                 BoundShelf(shelf.local_binding(), shelf),
                 BringCurrentRequest(str(uuid.uuid4()), None),

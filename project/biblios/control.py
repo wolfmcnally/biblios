@@ -213,6 +213,12 @@ class CallControl:
                 raise ConsumerError("cancelled", stage=stage, effect=effect)
 
 
+def journal_files(db: Path) -> list[Path]:
+    """A settled database must stand alone, including after a rollback-journal write."""
+    files = (db.with_name(db.name + suffix) for suffix in ("-wal", "-shm", "-journal"))
+    return [path for path in files if path.exists(follow_symlinks=False)]
+
+
 def durable_writes(conn: sqlite3.Connection) -> None:
     """Match the namespace writer's durability settings on every write connection."""
     conn.execute("PRAGMA synchronous=EXTRA")
@@ -221,6 +227,17 @@ def durable_writes(conn: sqlite3.Connection) -> None:
         "PRAGMA fullfsync"
     ).fetchone() != (1,):
         raise ConsumerError("durability-unavailable", stage="binding", effect="recovery-required")
+
+
+def write_database(path: Path, *, timeout: float = 5.0) -> sqlite3.Connection:
+    """Set and check write durability before even the first journal change."""
+    connection = sqlite3.connect(path, timeout=timeout, isolation_level=None)
+    try:
+        durable_writes(connection)
+    except BaseException:
+        connection.close()
+        raise
+    return connection
 
 
 def stage_text(path: Path, text: str) -> None:

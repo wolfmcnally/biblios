@@ -615,6 +615,73 @@ def test_delete_serializes_retry_and_invalidates_open_listing(tmp_path, monkeypa
         assert list(listing) == [], "a paused listing returned an excised child"
 
 
+def test_delete_refuses_unsupported_index_durability_before_retirement(tmp_path, monkeypatch):
+    """An index incapable of the required writes can be detected before retiring Castle."""
+    import sqlite3
+
+    shelf, settings = make_shelf(tmp_path)
+    with shelf:
+        target = shelf.add("note.txt", b"retain until commit")
+        shelf.reconcile(settings, embedder=HashEmbedder())
+        before = shelf.revision, (shelf.root / "shelf.json").read_bytes()
+        connect = sqlite3.connect
+
+        class NoFullSync(sqlite3.Connection):
+            def execute(self, sql, *args):
+                if sql == "PRAGMA fullfsync=ON":
+                    sql = "PRAGMA fullfsync=OFF"
+                return super().execute(sql, *args)
+
+        def unsupported(database, *args, **kwargs):
+            if database == shelf.chunks_db:
+                kwargs["factory"] = NoFullSync
+            return connect(database, *args, **kwargs)
+
+        with monkeypatch.context() as fault:
+            fault.setattr(sqlite3, "connect", unsupported)
+            with pytest.raises(ConsumerError):
+                shelf.remove("note.txt", operation_id="same")
+    with open_shelf(shelf.root) as fresh:
+        assert (fresh.revision, (fresh.root / "shelf.json").read_bytes()) == before, (
+            "retired the namespace before checking index durability"
+        )
+        assert fresh.download(target.entry_id) == b"retain until commit"
+        assert not fresh.remove("note.txt", operation_id="same").replayed
+
+
+def test_delete_waits_for_the_compacted_index_directory(tmp_path, monkeypatch):
+    """A durable logical receipt alone cannot acknowledge disposal of the old index."""
+    shelf, settings = make_shelf(tmp_path)
+    payload = b"unique retired projection"
+    with shelf:
+        shelf.add("note.txt", payload)
+        kept = shelf.add("other.txt", b"independent source")
+        shelf.reconcile(settings, embedder=HashEmbedder())
+        revision = shelf.revision
+        sync = history.sync_directory
+
+        def fail(directory):
+            if directory == shelf.chunks_db.parent:
+                raise OSError("index sync failed")
+            sync(directory)
+
+        with monkeypatch.context() as fault:
+            fault.setattr(history, "sync_directory", fail)
+            try:
+                shelf.remove("note.txt", operation_id="one")
+            except ConsumerError as error:
+                assert error.effect == "recovery-required"
+            else:
+                raise AssertionError("acknowledged disposal without syncing the index directory")
+    with open_shelf(shelf.root) as owner:
+        retry = owner.remove("note.txt", operation_id="one")
+        assert retry.replayed and owner.revision == revision + 1
+        assert owner.download(kept.entry_id) == b"independent source"
+        assert not any(
+            payload in file.read_bytes() for file in owner.root.rglob("*") if file.is_file()
+        )
+
+
 def test_first_delete_rejection_preserves_format_and_request(tmp_path, monkeypatch):
     from castle.namespace import NamespaceError
 
