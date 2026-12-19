@@ -103,6 +103,41 @@ def test_seal_is_refused_before_any_write_when_the_index_lags_or_the_stamp_disag
         assert _journal(shelf.chunks_db) == "wal" and not (shelf.root / SEAL_NAME).exists()
 
 
+def test_seal_waits_for_durable_work_disposal(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An interrupted conversion can leave an input without a pending edit."""
+    from biblios import cleanup
+
+    shelf, settings = make_shelf(tmp_path)
+    with shelf:
+        shelf.add("kept.txt", b"stable")
+        shelf.reconcile(settings, embedder=HashEmbedder())
+        revision = shelf.revision
+        scratch = shelf.local_binding().scratch_root
+        leaked = scratch / "consumer" / "stopped" / "document.txt"
+        leaked.parent.mkdir(parents=True)
+        leaked.write_bytes(b"former content")
+        assert not shelf.cleanup_status().pending
+        sync = cleanup.sync_directory
+
+        def fail(path):
+            if path == scratch:
+                raise OSError("cannot confirm removal")
+            sync(path)
+
+        with monkeypatch.context() as fault:
+            fault.setattr(cleanup, "sync_directory", fail)
+            for _ in range(2):
+                with pytest.raises(ConsumerError, match="cleanup-recovery-required"):
+                    shelf.seal()
+                assert not leaked.exists() and not shelf.sealed and shelf.revision == revision
+
+    with open_shelf(shelf.root) as fresh:
+        assert fresh.seal().sealed_revision == revision + 1
+        assert fresh.verify_seal().ok and not leaked.exists()
+
+
 def test_a_failed_seal_leaves_a_usable_or_repairable_shelf(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -159,6 +159,16 @@
       "with": "            with closing(sqlite3.connect(database, timeout=0)) as conn:"
     }
   },
+  "pytest:project/tests/test_cleanup.py::test_delete_removes_interrupted_input_copies": {
+    "command": "./bin/test -n 0 'project/tests/test_cleanup.py::test_delete_removes_interrupted_input_copies' -q --tb=short",
+    "defect": "Leave the conversion scratch subtree in place during ordinary disposal.",
+    "expect": "input copy survived removal",
+    "plant": {
+      "path": "project/biblios/history.py",
+      "replace": "    discard_work(binding.scratch_root)",
+      "with": "    pass"
+    }
+  },
   "pytest:project/tests/test_cleanup.py::test_delete_retires_an_unpublished_excision_checkpoint": {
     "command": "./bin/test -n 0 'project/tests/test_cleanup.py::test_delete_retires_an_unpublished_excision_checkpoint' -q --tb=short",
     "defect": "Skip the reserved excision staging file while invalidating the reader checkpoint.",
@@ -1343,6 +1353,16 @@
       "with": "            if verified != \"not-live\":\n                self._withhold(entry_id, verified)"
     }
   },
+  "pytest:project/tests/test_representation.py::test_conversion_uses_declared_work_for_nested_copies": {
+    "command": "./bin/test -n 0 'project/tests/test_representation.py::test_conversion_uses_declared_work_for_nested_copies' -q --tb=short",
+    "defect": "Drop the per-request default workspace override before entering the converter.",
+    "expect": "converter workspace escaped its declared owner",
+    "plant": {
+      "path": "project/biblios/representation.py",
+      "replace": "                configuration = replace(configuration, paths=paths)",
+      "with": "                pass"
+    }
+  },
   "pytest:project/tests/test_seal.py::test_a_failed_seal_leaves_a_usable_or_repairable_shelf": {
     "command": "./bin/test -n 0 'project/tests/test_seal.py::test_a_failed_seal_leaves_a_usable_or_repairable_shelf' -q --tb=short",
     "defect": "Keep the original handle writable after publication failure.",
@@ -1351,6 +1371,16 @@
       "path": "project/biblios/seal.py",
       "replace": "            shelf.close()",
       "with": "            pass"
+    }
+  },
+  "pytest:project/tests/test_seal.py::test_seal_waits_for_durable_work_disposal": {
+    "command": "./bin/test -n 0 'project/tests/test_seal.py::test_seal_waits_for_durable_work_disposal' -q --tb=short",
+    "defect": "Skip cleanup in the absence of queued edits before sealing.",
+    "expect": "DID NOT RAISE",
+    "plant": {
+      "path": "project/biblios/seal.py",
+      "replace": "        shelf.drain_cleanup()",
+      "with": "        if shelf.cleanup_status().pending:\n            shelf.drain_cleanup()"
     }
   },
   "pytest:project/tests/test_search.py::test_hits_carry_the_citation_and_read_follows_it_to_a_page": {

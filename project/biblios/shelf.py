@@ -20,7 +20,6 @@ import hashlib
 import json
 import os
 import re
-import tempfile
 import threading
 import unicodedata
 import uuid
@@ -283,9 +282,9 @@ def _content_id(data: bytes) -> str:
     return "sha256:" + hashlib.sha256(data).hexdigest()
 
 
-def _sniff(data: bytes, name: str) -> str:
-    with tempfile.TemporaryDirectory(prefix="biblios-sniff-") as temporary:
-        staged = Path(temporary) / name
+def _sniff(data: bytes, scratch: Path) -> str:
+    with cleanup.temporary_work(scratch) as temporary:
+        staged = Path(temporary) / "document"
         staged.write_bytes(data)
         media_type, _flags = sniff_media_type(staged)
     return media_type
@@ -693,7 +692,9 @@ class Shelf(TableAccess):
                 raise DuplicateContentError(holders)
         parent_id, name = self._parent_and_name(path)
         metadata = EntryMetadata(
-            media_type=media_type if media_type is not None else _sniff(data, name),
+            media_type=media_type
+            if media_type is not None
+            else _sniff(data, self._current_binding().scratch_root),
             added_at=_now(),
             tags=tags,
             dates=dates,

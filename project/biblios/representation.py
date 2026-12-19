@@ -13,6 +13,7 @@ refuses yields no mirror and is never indexed.
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 
 import drawbridge
@@ -95,6 +96,9 @@ def drawbridge_converter(settings: Settings) -> Callable[[ConversionRequest], Co
     def convert(request: ConversionRequest) -> ConversionResult:
         try:
             configuration = load_configuration(settings.files, root=settings.root)
+            if configuration.paths.work_dir is None:
+                paths = replace(configuration.paths, work_dir=request.scratch_root)
+                configuration = replace(configuration, paths=paths)
         except Exception as error:
             # A configuration refusal is the operator's problem, not the document's.
             raise ConversionConfigurationError from error

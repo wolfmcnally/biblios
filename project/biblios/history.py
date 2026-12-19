@@ -38,7 +38,7 @@ from palace.index.core import delete_path
 from palace.writer_lock import writer_lock
 
 from biblios.binding import ShelfBinding
-from biblios.cleanup import EXCISION_NAME, EXCISION_PARTIAL
+from biblios.cleanup import EXCISION_NAME, EXCISION_PARTIAL, discard_work
 from biblios.control import (
     CallControl,
     ConsumerError,
@@ -1059,6 +1059,7 @@ def _disposition(binding: ShelfBinding, document: dict) -> tuple[str, ...]:
     _supersede_recorded(binding, recorded)
     _dispose_versions(binding, pairs)
     _dispose_stores(binding, selected, contents)
+    discard_work(binding.scratch_root)
     if "cutover" in document:
         # Only a published excision marker can authorize recovery. An earlier
         # interrupted staging write can still name the removed entries.
@@ -1066,13 +1067,11 @@ def _disposition(binding: ShelfBinding, document: dict) -> tuple[str, ...]:
         (binding.palace_root / "consumer-readable.json").unlink(missing_ok=True)
         return tuple(sorted({*kept, *kept_live}))
     # Checkpoints can contain source-derived material; the new epoch invalidates them.
-    for directory in (binding.palace_root / "consumer-records", binding.scratch_root / "consumer"):
-        if directory.is_symlink():
-            raise ConsumerError(
-                "artifact-outside-domain", stage="history", effect="recovery-required"
-            )
-        if directory.exists():
-            shutil.rmtree(directory)
+    directory = binding.palace_root / "consumer-records"
+    if directory.is_symlink():
+        raise ConsumerError("artifact-outside-domain", stage="history", effect="recovery-required")
+    if directory.exists():
+        shutil.rmtree(directory)
     for name in ("watermark.json", "consumer-generation.json", "consumer-readable.json"):
         (binding.palace_root / name).unlink(missing_ok=True)
     return tuple(sorted({*kept, *kept_live}))

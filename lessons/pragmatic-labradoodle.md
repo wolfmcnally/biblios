@@ -27,6 +27,11 @@ occurrences:
   ref: An interrupted checkpoint write left an excision recipe in the reserved partial
     file. A subsequent ordinary removal scrubbed the committed records but still left
     the selected entry and content identifiers there.
+- date: '2026-12-19'
+  ref: A worker exit before default conversion or media detection completed left full
+    input files outside the prior deletion tests. Check actual input copies under
+    the shelf and an isolated host temporary directory as well as records, and keep
+    caller work separate.
 ---
 
 A consuming service reported two records that still named excised identifiers. The first fix redacted exactly those two, although the requirement was 'no selected identifier in any Biblios-managed record'; the first review found three more record types. The second fix scanned every column generically, which the second review showed hid the keyed residue, missed grants and creation intents, read whole files into memory and could alter unrelated rows on a digest coincidence. The keyed redesign started from an explicit inventory of every column of both stores, with a schema proof that the inventory is complete. Candidate rule: for any 'nothing survives anywhere' requirement, first enumerate every storage column and file kind, classify each, and add a proof that the classification covers the schema; then write keyed actions; keep any generic scan as a bounded detector only.

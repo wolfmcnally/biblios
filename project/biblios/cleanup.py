@@ -10,7 +10,9 @@ from __future__ import annotations
 import hashlib
 import json
 import re
+import shutil
 import sqlite3
+import tempfile
 import threading
 import time
 import unicodedata
@@ -177,9 +179,34 @@ def _check_tree(path: Path) -> None:
             _check_tree(child)
 
 
+def _work_root(scratch: Path) -> Path:
+    work = scratch / "consumer"
+    for path in (scratch, work):
+        if path.is_symlink() or (path.exists() and not path.is_dir()):
+            raise ConsumerError("artifact-outside-domain", stage="binding")
+    return work
+
+
+def temporary_work(scratch: Path) -> tempfile.TemporaryDirectory[str]:
+    """Keep all Biblios input copies under the disposable part of this binding."""
+    work = _work_root(scratch)
+    work.mkdir(mode=0o700, parents=True, exist_ok=True)
+    return tempfile.TemporaryDirectory(dir=work)
+
+
+def discard_work(scratch: Path) -> None:
+    """Under both writers. Scratch is never an input to conversion recovery."""
+    work = _work_root(scratch)
+    if work.exists():
+        shutil.rmtree(work)
+        if work.exists(follow_symlinks=False):
+            raise _recovery()
+
+
 def _check_artifacts(binding: ShelfBinding) -> None:
     """The owner can keep independent material alongside the five declared roots."""
     _fixed_paths(binding.root, binding.palace_root)
+    _work_root(binding.scratch_root)
     for store in (
         binding.namespace_root,
         binding.castle_root,
@@ -722,10 +749,12 @@ def _fingerprint(request: MutationRequest) -> str:
 
 
 def _settle_staging(shelf: Shelf) -> None:
-    """Older receipts could outlive an unpublished excision checkpoint."""
+    """Older receipts could outlive temporary inputs and unpublished checkpoints."""
     stage = shelf.palace_store / EXCISION_PARTIAL
+    scratch = shelf._current_binding().scratch_root
     try:
-        staged = stage.exists(follow_symlinks=False)
+        work = _work_root(scratch)
+        staged = stage.exists(follow_symlinks=False) or (work.exists() and any(work.iterdir()))
         if reason := _custody(shelf):
             if staged:
                 raise ConsumerError(reason, stage="history", effect="recovery-required")
@@ -733,9 +762,15 @@ def _settle_staging(shelf: Shelf) -> None:
         if staged:
             with writer(shelf.root):
                 _local(shelf, exclusive=True)
-                stage.unlink()
+                stage.unlink(missing_ok=True)
+                discard_work(scratch)
         # Retry even if an earlier unlink succeeded but its flush failed.
         sync_directory(shelf.palace_store)
+        if work.exists():
+            # The previous converter can have removed its last child without syncing.
+            sync_directory(work)
+        if scratch.exists():
+            sync_directory(scratch)
     except OSError as error:
         raise _recovery() from error
 
@@ -1453,8 +1488,7 @@ def drain(shelf: Shelf) -> CleanupStatus:
             if reason := _custody(shelf):
                 raise ConsumerError(reason, stage="history")
             _attempt(shelf)
-        if shelf.manifest.schema == MANAGED_SCHEMA:
-            _settle_staging(shelf)
+        _settle_staging(shelf)
         return current
 
 

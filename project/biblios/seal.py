@@ -156,8 +156,8 @@ def seal(shelf: Shelf) -> SealRecord:
             raise BibliosError("stop row indexing before sealing")
         if any(table.pending for table in row_index.progress(shelf)):
             raise IndexLagError("rows are pending; reconcile before sealing")
-        if shelf.cleanup_status().pending:
-            shelf.drain_cleanup()
+        # Interrupted input copies need disposal even with an empty edit queue.
+        shelf.drain_cleanup()
         _require_current(shelf)
         if shelf._searches:
             raise BibliosError("a search is running; seal after it returns")

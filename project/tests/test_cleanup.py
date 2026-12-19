@@ -636,6 +636,74 @@ def test_owned_excision_recovers_from_the_saved_operation(tmp_path, monkeypatch)
             fixture.close()
 
 
+def _interrupt_input(directory, step):
+    from pathlib import Path
+
+    from biblios import representation, shelf
+    from tests.support import write_settings
+
+    def stop(source, *args):
+        assert source.read_bytes() == b"interrupted input 1589"
+        os._exit(79)
+
+    root = Path(directory)
+    with open_shelf(root / "shelf") as owner:
+        if step == "detect":
+            shelf.sniff_media_type = stop
+            owner.add("notes.txt", b"interrupted input 1589", operation_id="first")
+        else:
+            representation._convert = stop
+            owner.reconcile(write_settings(root / "config"), embedder=HashEmbedder())
+
+
+def test_delete_removes_interrupted_input_copies(tmp_path):
+    """Killing either writer bypasses the temporary directory's ordinary cleanup."""
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    host = tmp_path / "host"
+    host.mkdir()
+    env = dict(os.environ, PYTHONPATH=str(Path(__file__).resolve().parents[1]), TMPDIR=str(host))
+
+    def interrupt(step):
+        result = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                "from tests.test_cleanup import _interrupt_input; import sys; "
+                "_interrupt_input(*sys.argv[1:])",
+                str(tmp_path),
+                step,
+            ],
+            env=env,
+            timeout=30,
+        )
+        assert result.returncode == 79, step
+
+    shelf, _ = make_shelf(tmp_path)
+    with shelf:
+        revision = shelf.revision
+        other = shelf.local_binding().scratch_root / "caller.txt"
+        other.write_bytes(b"independent")
+    interrupt("detect")
+    data = b"interrupted input 1589"
+    with open_shelf(shelf.root) as owner:
+        assert owner.revision == revision and not list(owner.files())
+        entry = owner.add("notes.txt", data, operation_id="first").entry_id
+    interrupt("convert")
+    with open_shelf(shelf.root) as owner:
+        assert owner.download(entry) == data
+        owner.remove("notes.txt", operation_id="discard")
+        remaining = [
+            file.relative_to(tmp_path)
+            for file in tmp_path.rglob("*")
+            if file.is_file() and data in file.read_bytes()
+        ]
+        assert not remaining, "input copy survived removal"
+        assert other.read_bytes() == b"independent" and owner.revision == revision + 2
+
+
 def _interrupt_remove(root, stop):
     from castle import namespace_excision
 

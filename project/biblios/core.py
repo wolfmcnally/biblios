@@ -18,7 +18,6 @@ import math
 import os
 import sqlite3
 import struct
-import tempfile
 import time
 import uuid
 from collections import deque
@@ -31,6 +30,7 @@ from typing import TYPE_CHECKING, Literal, Protocol
 
 from castle.namespace import canonical_bytes
 
+from biblios.cleanup import temporary_work
 from biblios.control import (
     CallControl,
     ConsumerError,
@@ -4206,9 +4206,7 @@ class _Run:
             source = self.bound._download(
                 entry.entry_id, control=self.control, expected_cas_id=entry.cas_id
             )
-            scratch = self.bound.binding.scratch_root / "consumer"
-            scratch.mkdir(parents=True, exist_ok=True)
-            with tempfile.TemporaryDirectory(dir=scratch) as temporary:
+            with temporary_work(self.bound.binding.scratch_root) as temporary:
                 conversion_request = ConversionRequest(
                     source, entry.metadata.media_type, Path(temporary)
                 )

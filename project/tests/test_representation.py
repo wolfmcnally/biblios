@@ -26,6 +26,33 @@ def convert(tmp_path: Path):
         yield representation.drawbridge_converter(settings), request
 
 
+def test_conversion_uses_declared_work_for_nested_copies(tmp_path, monkeypatch):
+    """A nested converter can copy the whole source under its selected work directory."""
+    from drawbridge.configuration import current_configuration
+
+    from tests.support import SETTINGS_TEXT, write_settings
+
+    roots = []
+
+    def capture(source, **kwargs):
+        roots.append(current_configuration().paths.work_dir)
+        raise DrawbridgeError("stopped before conversion")
+
+    monkeypatch.setattr(representation, "convert_file", capture)
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    request = ConversionRequest(b"text", "text/plain", scratch)
+    caller = tmp_path / "caller"
+    custom = SETTINGS_TEXT.replace(
+        "drawbridge: {}", f"drawbridge:\n  paths:\n    work_dir: {caller}"
+    )
+    for text in (SETTINGS_TEXT, custom):
+        converter = representation.drawbridge_converter(write_settings(tmp_path / "config", text))
+        with pytest.raises(ConversionRefused):
+            converter(request)
+    assert roots == [scratch, caller], "converter workspace escaped its declared owner"
+
+
 def test_a_configuration_refusal_is_raised_with_its_cause(convert, monkeypatch):
     """Failure mode: an unreadable configuration is recorded as the document's failure
     (an unconverted entry), or raised without the error that says where it failed."""
