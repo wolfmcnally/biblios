@@ -1447,15 +1447,31 @@ def cancel_stage(
     with bound._writer("biblios cancel-stage", control=control):
         if bound.active_work != 1:
             raise ConsumerError("work-active", stage="index")
-        with opened(bound.binding.palace_root, read_only=False) as (derived, volatile):
+        with in_flight(bound.binding.palace_root, write=True) as (derived, volatile):
+            if derived is None:
+                if (
+                    volatile is not None
+                    and volatile.conn.execute(
+                        "SELECT 1 FROM stages WHERE entry_id=?", (request.entry_id,)
+                    ).fetchone()
+                ):
+                    raise ConsumerError(
+                        "derived-store-missing", stage="index", effect="recovery-required"
+                    )
+                raise ConsumerError("stage-absent", stage="index")
             assert volatile is not None
-            return _Cancellation(bound, request, authority, control, derived, volatile).run()
+            # The stage already has an accepted store. Use its current journal
+            # mode so a callback refusal or receipt replay keeps a checkpoint
+            # readable. Only the decision and its consequences can change it.
+            with closing(write_database(derived.path)) as db:
+                db.execute("PRAGMA foreign_keys=ON")
+                return _Cancellation(bound, request, authority, control, db, volatile.conn).run()
 
 
 class _Cancellation:
     def __init__(self, bound, request, authority, control, derived, volatile) -> None:
         self.bound, self.request, self.authority, self.control = bound, request, authority, control
-        self.derived, self.volatile = derived.conn, volatile.conn
+        self.derived, self.volatile = derived, volatile
         self.shelf = bound._shelf
         self.root = bound.binding.palace_root
         self.entry_id = request.entry_id

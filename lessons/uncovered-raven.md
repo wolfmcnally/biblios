@@ -14,6 +14,10 @@ occurrences:
   ref: After reader settlement a feed change spilled pages before COMMIT. The next
     writer could not perform its own first read until SQLite rolled the transaction
     back.
+- date: '2026-12-19'
+  ref: The cancellation decision also writes a settled database. Forcing modified
+    pages to disk before interrupting that transaction exercised rollback on the next
+    owner open.
 ---
 
 Raising an exception on either side of a commit leaves a usable database. Terminating a disposable writer with uncommitted changes on disk left a rollback journal. An initial read-only query could prevent the owner from recovering the shelf. Exercise an interrupted transaction that actually writes pages, confirm the journal exists and use the public owner reopen before checking surviving data and completed rollback.

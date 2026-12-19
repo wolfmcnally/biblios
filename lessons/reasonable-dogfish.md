@@ -20,6 +20,10 @@ occurrences:
   ref: A first-use grant refusal and an absent discard initialized both indexing stores.
     With a populated shelf, even inspecting a stage changed the accepted database
     and excluded the next reader.
+- date: '2026-12-19'
+  ref: A refused cancellation and a replay of a completed one kept the revision and
+    visible entries but switched the settled database to a different journal mode.
+    The next reader could no longer open the shelf.
 ---
 
 A known initial rejection preserved the revision and original download, so the first check passed. The same call had upgraded the manifest and created a permanent cleanup database. Use an unconverted fixture, compare the manifest bytes and database inventory before and after refusal, then reopen and retry the original identity. A second case on an already managed shelf cannot expose a first-use migration.

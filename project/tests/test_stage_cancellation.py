@@ -244,6 +244,48 @@ def test_each_serving_window_is_cancelled_undoing_only_what_b4_wrote(shelf, monk
     }
 
 
+def test_cancellation_refusal_and_completed_replay_preserve_the_checkpoint(shelf, monkeypatch):
+    """A rejected or completed decision cannot shut out the next reader."""
+    from dataclasses import replace
+
+    from castle.namespace_environment import LocalSession
+
+    from biblios.binding import open_bound_shelf
+
+    owner, settings = shelf
+    signer = _Signer()
+    bound, entry_id, _, _, record, pending = _interrupted_update(
+        owner, settings, HashEmbedder(), signer, monkeypatch, "W1"
+    )
+    request = _request(bound, entry_id, pending, record)
+    database = owner.palace_store / DERIVED_NAME
+    bound.checkpoint()
+    before = database.read_bytes()
+    signer.refuse_cancellation = True
+    with pytest.raises(StageRefused):
+        cancel_stage(bound, request, authority=signer)
+    assert database.read_bytes() == before, "a refused cancellation changed the checkpoint"
+    signer.refuse_cancellation = False
+    cancel_stage(bound, request, authority=signer)
+    bound.checkpoint()
+    completed = database.read_bytes()
+    with pytest.raises(ConsumerError, match="cancellation-unverified"):
+        cancel_stage(bound, request, authority=signer)
+    signer.completed.add(request.operation_id)
+    assert cancel_stage(bound, request, authority=signer).state == "completed-replay"
+    with pytest.raises(ConsumerError, match="cancellation-conflict"):
+        cancel_stage(bound, replace(request, reason="different"), authority=signer)
+    assert signer.cancel_signed == [request.operation_id]
+    assert database.read_bytes() == completed, "a cancellation replay changed the checkpoint"
+    binding = replace(bound.binding, ownership="owned", access="read-only")
+    bound.close()
+    session = LocalSession(
+        binding.namespace_root, binding.castle_root, binding.root / "namespace.lock", read_only=True
+    )
+    with open_bound_shelf(binding, session) as reader:
+        assert reader.resolve(entry_id).entry_id == entry_id
+
+
 def test_replay_needs_the_callers_completed_recognition_and_conflicts_have_no_effect(
     shelf, monkeypatch
 ):
