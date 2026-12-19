@@ -27,7 +27,7 @@ from biblios import (
 )
 from biblios.shelf import SEAL_PENDING
 from biblios.testing import HashEmbedder
-from tests.support import NOTES, make_shelf
+from tests.support import NOTES, TIDE, make_shelf
 
 
 def _tags(root):
@@ -89,7 +89,14 @@ def _interrupt(root, kind, stop):
         cli.main(_tags(root))
     else:
         with open_shelf(root) as shelf:
-            shelf.seal()
+            if kind == "create-file":
+                shelf.add("note.txt", TIDE.encode())
+            elif kind == "replace-content":
+                shelf.update("note.txt", TIDE.encode(), operation_id="update")
+            elif kind == "duplicate":
+                shelf.copy("source", "copy", operation_id="copy")
+            else:
+                shelf.seal()
             if stop == "reply":
                 os._exit(77)
 
@@ -277,6 +284,75 @@ def test_add_refuses_unreadable_metadata_before_creating_an_entry(tmp_path):
         assert owner.ls() == []
         entry = owner.add("bad.txt", b"data", tags=["valid"], operation_id="add")
         assert owner.tags("bad.txt") == ("valid",) and entry.revision_after == revision + 1
+
+
+def test_committed_ingestion_recovers_its_mirror_without_redispatch(tmp_path):
+    for kind in ("create-file", "replace-content", "duplicate"):
+        shelf, settings = make_shelf(tmp_path / kind)
+        with shelf:
+            if kind == "replace-content":
+                shelf.add("note.txt", NOTES.encode())
+            elif kind == "duplicate":
+                shelf.mkdir("source")
+                shelf.add("source/note.txt", TIDE.encode())
+            shelf.reconcile(settings, embedder=HashEmbedder())
+            before = shelf.revision
+        operation = _lost(shelf.root, kind, "committed")
+        with open_shelf(shelf.root) as owner:
+            path = "copy/note.txt" if kind == "duplicate" else "note.txt"
+            entry = owner.stat(path)
+            outcome = namespace_operation(owner._handle, operation)
+            assert outcome.state == "committed" and owner.revision == before + 1
+            assert owner.download(entry.entry_id) == TIDE.encode()
+            if kind == "replace-content":
+                with pytest.raises(BibliosError, match="pending-conversion"):
+                    owner.read(entry.entry_id)
+            elif kind == "duplicate":
+                owner.remove("source")
+                assert namespace_operation(owner._handle, operation).state == "retired"
+                assert owner.download(entry.entry_id) == TIDE.encode()
+            revision = owner.revision
+            embedder = HashEmbedder()
+            result = owner.reconcile(settings, embedder=embedder)
+            assert result.outcome(entry.entry_id).outcome == "searchable", (
+                "committed source stranded without a creation grant"
+            )
+            assert "Tide tables" in owner.read(entry.entry_id).text
+            assert owner.revision == revision and len(embedder.calls) <= 1
+            mirror = owner.mirror_path(entry.entry_id)
+            mirror.write_bytes(mirror.read_bytes() + b"\nuser edit\n")
+        with open_shelf(shelf.root) as owner:
+            if kind == "duplicate":
+                assert owner.copy("source", "copy", operation_id="copy").redacted
+            elif kind == "replace-content":
+                assert owner.update(path, TIDE.encode(), operation_id="update").replayed
+            owner.reconcile(settings, embedder=embedder, entry_ids=[entry.entry_id])
+            assert owner.revision == revision and b"user edit" in mirror.read_bytes()
+
+
+def test_matching_intent_and_entry_alone_cannot_authorize_conversion(tmp_path, monkeypatch):
+    """Only the recorded request may consume an interrupted writer's intent."""
+    original = NamespaceHandle.execute
+
+    def other_write(handle, request, *args):
+        other = replace(request, args={**request.args, "name": "other.txt"})
+        original(handle, other, *args)
+        raise OSError("lost reply")
+
+    shelf, settings = make_shelf(tmp_path)
+    with shelf, monkeypatch.context() as fault:
+        fault.setattr(NamespaceHandle, "execute", other_write)
+        with pytest.raises(OSError, match="lost reply"):
+            shelf.add("requested.txt", NOTES.encode(), operation_id="add")
+    with open_shelf(shelf.root) as owner:
+        entry = owner.stat("other.txt")
+        embedder = HashEmbedder()
+        result = owner.reconcile(settings, embedder=embedder)
+        refused = result.outcome(entry.entry_id)
+        assert (refused.outcome, refused.code) == ("unrecorded", "creation-grant-required"), (
+            "a different request inherited creation authority"
+        )
+        assert not embedder.calls and not owner.mirror_path(entry.entry_id).exists()
 
 
 def test_rejected_tags_do_not_retarget_after_competing_rename(tmp_path, monkeypatch):

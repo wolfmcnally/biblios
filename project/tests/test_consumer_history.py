@@ -4,16 +4,20 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import subprocess
 import sys
+from contextlib import closing
 from dataclasses import asdict, replace
 from pathlib import Path
 
 import pytest
 from castle.namespace_environment import LocalSession
 
+from biblios import curation
 from biblios.binding import open_bound_shelf
 from biblios.control import ConsumerError
+from biblios.core import BringCurrentRequest
 from biblios.curation import (
     CreateDirectory,
     CurationRequest,
@@ -21,6 +25,7 @@ from biblios.curation import (
     ReplaceContent,
     TakeSnapshot,
 )
+from biblios.derived import VOLATILE_NAME
 from biblios.history import ExcisionRequest, ExcisionSelection, SnapshotAction, recover_excision
 from biblios.testing import HashEmbedder, OverlapReranker
 from tests.consumer_fixtures import (
@@ -28,6 +33,7 @@ from tests.consumer_fixtures import (
     consumer_fixture,
     identifier,
     inventory,
+    lane_pipeline,
     legacy_curate,
 )
 
@@ -475,6 +481,63 @@ def test_real_process_interruption_requires_exact_recovery_and_preserves_indexed
         assert named == [], "recovery left the selected entry id in a Biblios record"
     finally:
         reader.close()
+
+
+@pytest.mark.parametrize("legacy", [False, True], ids=["current", "legacy"])
+def test_retirement_preserves_interrupted_independent_copy(tmp_path, monkeypatch, legacy):
+    fixture = consumer_fixture(tmp_path)
+    execute = curation.execute_namespace
+
+    def lost(*args, **kwargs):
+        execute(*args, **kwargs)
+        raise OSError("lost reply")
+
+    try:
+        bound = fixture.bound
+        original = bound.curate(fixture.request()).mutation.affected_entry_ids[0]
+        copy = bound.copy_request(
+            operation_id=identifier(),
+            expected_revision=bound.view.revision,
+            entry_id=original,
+            parent_id=fixture.root_id,
+            name="independent.txt",
+        )
+        with monkeypatch.context() as fault:
+            fault.setattr(curation, "execute_namespace", lost)
+            with pytest.raises(ConsumerError, match="mutation-outcome-unknown"):
+                bound.curate(copy)
+        survivor = next(file.entry_id for file in bound.files() if file.entry_id != original)
+        revision = bound.view.revision
+        proposed = bound.preview_excision(
+            ExcisionRequest(
+                identifier(),
+                revision,
+                ExcisionSelection(entry_ids=(original,)),
+                (),
+                fixture.binding.root / "successor",
+            )
+        ).request
+        assert proposed is not None and copy.operation_id in proposed.selection.operation_ids
+        if legacy:
+            # Older bindings persisted only the intent. The exact replay still works
+            # until the excision retires the copy's Castle result.
+            with closing(sqlite3.connect(fixture.binding.palace_root / VOLATILE_NAME)) as db, db:
+                db.execute("DELETE FROM curation_requests WHERE request_id=?", (copy.operation_id,))
+            with pytest.raises(ConsumerError, match="creation-replay-required") as caught:
+                bound.excise(proposed)
+            assert caught.value.effect == "none" and bound.view.revision == revision
+            assert bound.download(original) == bound.download(survivor) == b"fixture body"
+            assert bound.curate(copy).replayed
+        fixture.binding = bound.excise(proposed).successor_binding
+        owner = fixture.reopen()
+        assert owner.operation(copy.operation_id).state == "retired"
+        result = owner.bring_current(
+            lane_pipeline(fixture, []), BringCurrentRequest(identifier(), (survivor,))
+        )
+        assert result.outcome(survivor).outcome == "searchable", "retirement stranded the copy"
+        assert owner.view.revision == revision + 1 and owner.download(survivor) == b"fixture body"
+    finally:
+        fixture.close()
 
 
 def test_borrowed_interruption_before_dispatch_needs_positive_evidence(tmp_path, monkeypatch):

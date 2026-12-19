@@ -1196,6 +1196,9 @@ def excise(
         _refuse_selected_stages(
             bound.binding, document["entry_ids"], document["content_ids"], effect="none"
         )
+        cleanup.preserve_creations(
+            bound._shelf, request.selection.operation_ids, document["entry_ids"]
+        )
         # A local directory must also find the successor of its first
         # explicit purge, even if no ordinary replacement ran before it.
         local = cleanup._custody(bound._shelf) is None

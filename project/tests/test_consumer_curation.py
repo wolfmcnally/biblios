@@ -5,9 +5,11 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
 from dataclasses import asdict, replace
 from pathlib import Path
 from threading import Barrier
@@ -17,6 +19,7 @@ from castle.namespace import recover_namespace
 from castle.namespace_environment import LocalSession
 
 import biblios.curation as curation_module
+from biblios import open_shelf
 from biblios.binding import open_bound_shelf
 from biblios.control import ConsumerError
 from biblios.curation import (
@@ -28,6 +31,8 @@ from biblios.curation import (
     RelocateEntry,
     ReplaceContent,
 )
+from biblios.derived import VOLATILE_NAME
+from biblios.testing import HashEmbedder
 from tests.consumer_fixtures import (
     ADDED,
     binding_from_document,
@@ -35,6 +40,7 @@ from tests.consumer_fixtures import (
     identifier,
     inventory,
 )
+from tests.support import write_settings
 
 
 def _crash_import(directory: Path, boundary: str) -> None:
@@ -106,7 +112,6 @@ def test_real_import_interruption_recovers_complete_original_request(
         binding.namespace_root, binding.castle_root, binding.root / "namespace.lock"
     )
     recovery = recover_namespace(binding.namespace_root, binding.castle_root, session, None)
-    bound = open_bound_shelf(replace(binding, ownership="owned"), session)
     values = document["request"]
     action = values["action"]
     entries = []
@@ -119,6 +124,23 @@ def test_real_import_interruption_recovers_complete_original_request(
         values["expected_revision"],
         ImportFolder(action["parent_id"], tuple(entries)),
     )
+
+    def check_files():
+        with open_shelf(binding.root) as owner:
+            indexed = owner.reconcile(write_settings(tmp_path / "config"), embedder=HashEmbedder())
+            assert [indexed.outcome(e.entry_id).outcome for e in entries if e.data] == [
+                "searchable",
+                "searchable",
+            ], "recovered import lost file creation grants"
+            assert owner.revision == 1
+
+    if boundary == "namespace":
+        check_files()  # No caller replay before the first indexing pass.
+    else:
+        # Released bindings wrote creation intents without a request fingerprint.
+        with closing(sqlite3.connect(binding.palace_root / VOLATILE_NAME)) as db, db:
+            db.execute("DELETE FROM curation_requests WHERE request_id=?", (request.operation_id,))
+    bound = open_bound_shelf(replace(binding, ownership="owned"), session)
     try:
         result = bound.curate(request)
         assert (
@@ -136,6 +158,8 @@ def test_real_import_interruption_recovers_complete_original_request(
         ), "process interruption accepted a partial import or reminted original work"
     finally:
         bound.close()
+    if boundary == "content":
+        check_files()
 
 
 def test_original_request_replays_after_restart_and_changed_requests_never_remint(

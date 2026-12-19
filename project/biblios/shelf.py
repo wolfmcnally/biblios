@@ -246,6 +246,25 @@ def _reserve_request(volatile: VolatileStore, request: MutationRequest) -> None:
     volatile.record_request(token, json.dumps(record, sort_keys=True))
 
 
+def _recorded_request(document: str, result: MutationResult) -> MutationRequest:
+    """Read the original directory request against Castle's committed store binding."""
+    try:
+        recorded = json.loads(document)
+        request = MutationRequest(
+            recorded["namespace_id"],
+            result.cas_binding,
+            recorded["expected_revision"],
+            result.operation_id,
+            recorded["kind"],
+            recorded["args"],
+        )
+        if "fingerprint" in recorded and recorded["fingerprint"] != cleanup._fingerprint(request):
+            raise ConsumerError("operation-conflict", stage="curation")
+        return request
+    except (NamespaceError, ValueError, KeyError, TypeError) as error:
+        raise ConsumerError("operation-conflict", stage="curation") from error
+
+
 def _now() -> str:
     return datetime.now(UTC).replace(microsecond=0).isoformat().replace("+00:00", "Z")
 
@@ -535,24 +554,12 @@ class Shelf(TableAccess):
             if stored is not None and stored != status.result.request_fingerprint:
                 raise ConsumerError("operation-conflict", stage="curation")
         elif stored:
+            request = _recorded_request(stored, status.result)
             try:
-                recorded = json.loads(stored)
-                request = MutationRequest(
-                    recorded["namespace_id"],
-                    status.result.cas_binding,
-                    recorded["expected_revision"],
-                    request_id,
-                    recorded["kind"],
-                    recorded["args"],
-                )
-                if "fingerprint" in recorded and recorded["fingerprint"] != cleanup._fingerprint(
-                    request
-                ):
-                    raise ConsumerError("operation-conflict", stage="curation")
                 result = execute_namespace(self._handle, request, {})
-            except (NamespaceError, ValueError, KeyError, TypeError) as error:
+            except NamespaceError as error:
                 raise ConsumerError("operation-conflict", stage="curation") from error
-            return _mutation(result, recorded["args"], replayed=True)
+            return _mutation(result, request.args, replayed=True)
         result = status.result
         if status.primary_entry_id is None:
             raise ConsumerError("replay-root-unresolved", stage="curation")

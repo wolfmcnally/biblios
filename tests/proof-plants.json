@@ -227,6 +227,26 @@
       "with": "    palace = load_palace_settings(paths[:1], root=root)\n"
     }
   },
+  "pytest:project/tests/test_consumer_curation.py::test_real_import_interruption_recovers_complete_original_request[content]": {
+    "command": "./bin/test -n 0 'project/tests/test_consumer_curation.py::test_real_import_interruption_recovers_complete_original_request[content]' -q --tb=short",
+    "defect": "Require a locally stored fingerprint even when Castle has validated the original replay.",
+    "expect": "recovered import lost file creation grants",
+    "plant": {
+      "path": "project/biblios/curation.py",
+      "replace": "in (None, result.request_fingerprint)",
+      "with": "== result.request_fingerprint"
+    }
+  },
+  "pytest:project/tests/test_consumer_curation.py::test_real_import_interruption_recovers_complete_original_request[namespace]": {
+    "command": "./bin/test -n 0 'project/tests/test_consumer_curation.py::test_real_import_interruption_recovers_complete_original_request[namespace]' -q --tb=short",
+    "defect": "Save an unrelated digest instead of the exact normalized import fingerprint.",
+    "expect": "recovered import lost file creation grants",
+    "plant": {
+      "path": "project/biblios/curation.py",
+      "replace": "compiled.operation_id, cleanup._fingerprint(compiled)",
+      "with": "compiled.operation_id, '0' * 64"
+    }
+  },
   "pytest:project/tests/test_consumer_history.py::test_borrowed_interruption_before_dispatch_needs_positive_evidence": {
     "command": "./bin/test -n 0 'project/tests/test_consumer_history.py::test_borrowed_interruption_before_dispatch_needs_positive_evidence' -q --tb=short",
     "defect": "Declare a request unsubmitted based on unknown status before requiring the authorized preview.",
@@ -245,6 +265,26 @@
       "path": "project/biblios/history.py",
       "replace": "        return payload\n",
       "with": "        return b\"\"\n"
+    }
+  },
+  "pytest:project/tests/test_consumer_history.py::test_retirement_preserves_interrupted_independent_copy[current]": {
+    "command": "./bin/test -n 0 'project/tests/test_consumer_history.py::test_retirement_preserves_interrupted_independent_copy[current]' -q --tb=short",
+    "defect": "Bypass grant settlement on the explicit excision path.",
+    "expect": "retirement stranded the copy",
+    "plant": {
+      "path": "project/biblios/history.py",
+      "replace": "        cleanup.preserve_creations(\n            bound._shelf, request.selection.operation_ids, document[\"entry_ids\"]\n        )",
+      "with": "        pass"
+    }
+  },
+  "pytest:project/tests/test_consumer_history.py::test_retirement_preserves_interrupted_independent_copy[legacy]": {
+    "command": "./bin/test -n 0 'project/tests/test_consumer_history.py::test_retirement_preserves_interrupted_independent_copy[legacy]' -q --tb=short",
+    "defect": "Retire a surviving legacy copy's only authoritative outcome without requiring its replay.",
+    "expect": "DID NOT RAISE ConsumerError",
+    "plant": {
+      "path": "project/biblios/cleanup.py",
+      "replace": "raise ConsumerError(\"creation-replay-required\", stage=\"history\")",
+      "with": "pass"
     }
   },
   "pytest:project/tests/test_consumer_history.py::test_shared_deleted_snapshot_and_name_only_closure_is_explicit": {
@@ -447,6 +487,16 @@
       "with": "        entry_id = _uuid()"
     }
   },
+  "pytest:project/tests/test_lifecycle.py::test_committed_ingestion_recovers_its_mirror_without_redispatch": {
+    "command": "./bin/test -n 0 'project/tests/test_lifecycle.py::test_committed_ingestion_recovers_its_mirror_without_redispatch' -q --tb=short",
+    "defect": "Skip settlement of the copy's pending grant when the donor retires.",
+    "expect": "committed source stranded without a creation grant",
+    "plant": {
+      "path": "project/biblios/cleanup.py",
+      "replace": "    preserve_creations(shelf, retiring, selected)\n    issued = None",
+      "with": "    issued = None"
+    }
+  },
   "pytest:project/tests/test_lifecycle.py::test_known_snapshot_rejection_preserves_the_dynamic_shelf": {
     "command": "./bin/test -n 0 'project/tests/test_lifecycle.py::test_known_snapshot_rejection_preserves_the_dynamic_shelf' -q --tb=short",
     "defect": "Leave the intent on disk after a proven no-effect refusal.",
@@ -455,6 +505,16 @@
       "path": "project/biblios/seal.py",
       "replace": "                _require_abort(shelf, request, outcome.state)\n                _clear(root)",
       "with": "                _require_abort(shelf, request, outcome.state)"
+    }
+  },
+  "pytest:project/tests/test_lifecycle.py::test_matching_intent_and_entry_alone_cannot_authorize_conversion": {
+    "command": "./bin/test -n 0 'project/tests/test_lifecycle.py::test_matching_intent_and_entry_alone_cannot_authorize_conversion' -q --tb=short",
+    "defect": "Ignore a mismatch between the saved request and Castle's committed fingerprint.",
+    "expect": "a different request inherited creation authority",
+    "plant": {
+      "path": "project/biblios/derived.py",
+      "replace": "if saved != result.request_fingerprint:",
+      "with": "if False:"
     }
   },
   "pytest:project/tests/test_lifecycle.py::test_pending_seal_fences_bindings_and_refuses_changed_evidence": {
@@ -554,9 +614,9 @@
     }
   },
   "pytest:project/tests/test_reconcile.py::test_curate_reconcile_search_follows_the_phase_scenario": {
-    "command": "./bin/test -n 0 'project/tests/test_reconcile.py::test_curate_reconcile_search_follows_the_phase_scenario' -q",
+    "command": "./bin/test -n 0 'project/tests/test_reconcile.py::test_curate_reconcile_search_follows_the_phase_scenario' -q --tb=short",
     "defect": "Suppress the diagnostic for a lagging index after a logical deletion.",
-    "expect": "assert",
+    "expect": "a logically deleted file lost its withheld-hit diagnostic",
     "plant": {
       "path": "project/biblios/search.py",
       "replace": "            self._withhold(entry_id, verified)",

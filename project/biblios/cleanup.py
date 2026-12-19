@@ -15,7 +15,7 @@ import threading
 import time
 import unicodedata
 import uuid
-from collections.abc import Iterator
+from collections.abc import Collection, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
@@ -628,6 +628,33 @@ def receipts(shelf: Shelf, operations) -> list[list]:
     return records
 
 
+def preserve_creations(shelf: Shelf, retiring: Collection[str], selected: Collection[str]) -> None:
+    """Finish earlier commits before retirement scrubs an independent copy's evidence."""
+    from biblios.derived import VOLATILE_NAME, VolatileStore
+
+    if not retiring or not (shelf.palace_store / VOLATILE_NAME).is_file():
+        return
+    with closing(VolatileStore(shelf.palace_store)) as volatile:
+        pending = volatile.conn.execute(
+            "SELECT operation_id, entry_id, cas_id FROM creation_intents"
+        )
+        survivors: dict[str, list[tuple[str, str]]] = {}
+        operations, removed = set(retiring), set(selected)
+        for operation, entry, content in pending:
+            if operation in operations and entry not in removed:
+                survivors.setdefault(operation, []).append((entry, content))
+        for operation, entries in survivors.items():
+            outcome = namespace_operation(shelf._handle, operation)
+            if outcome.state == "rejected":
+                continue
+            if outcome.state != "committed" or outcome.result is None:
+                raise _recovery()
+            if not volatile.recover_grant(outcome.result):
+                live = shelf._live()
+                if any(e in live and live[e].cas_id == c for e, c in entries):
+                    raise ConsumerError("creation-replay-required", stage="history")
+
+
 def external(binding, document: dict) -> None:
     """Settle only the versions selected by the explicit owner, also on recovery."""
     from biblios.shelf import MANIFEST_NAME, ShelfManifest
@@ -914,6 +941,7 @@ def _batch(
         if preview[1].intersection(contents):
             raise ConsumerError("namespace-dependency-conflict", stage="history")
         return None
+    preserve_creations(shelf, retiring, selected)
     issued = None
     if request:
         issued = MutationResult(

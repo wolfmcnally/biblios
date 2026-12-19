@@ -31,6 +31,9 @@ def test_curate_reconcile_search_follows_the_phase_scenario(tmp_path: Path) -> N
         assert not shelf.verify().ok
         before = shelf.mirror_path(recipe.entry_id).read_bytes()
         shelf.rename("recipe.txt", "bread.txt")
+        # A cleanup cutover invalidates the discovery watermark. Finish this one
+        # before the pass whose watermark the later logical deletion must use.
+        assert shelf.drain_cleanup().pending == 0
         embedder.calls.clear()
         second = shelf.reconcile(settings, embedder=embedder)
         # The replaced entry is a new ingestion. The renamed one is re-indexed under its
@@ -65,7 +68,9 @@ def test_curate_reconcile_search_follows_the_phase_scenario(tmp_path: Path) -> N
         # retained bytes and withheld-hit diagnostics survive the upgrade.
         assert recipe.entry_id in indexed_files(shelf) and embedder.calls == []
         meanwhile = shelf.search("sourdough starter cold retard", embedder=embedder, rerank=False)
-        assert recipe.entry_id in {w.entry_id for w in meanwhile.withheld}
+        assert recipe.entry_id in {w.entry_id for w in meanwhile.withheld}, (
+            "a logically deleted file lost its withheld-hit diagnostic"
+        )
         assert all(hit.entry_id != recipe.entry_id for hit in meanwhile.hits)
         from castle import cas
 

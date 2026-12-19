@@ -3113,6 +3113,35 @@ class _Run:
 
     # -- classification and preparation --------------------------------------------------
 
+    def _creation_grant(self, entry: Entry):
+        """Finish an interrupted grant for this source only on a proven commitment."""
+        key = (entry.entry_id, entry.cas_id)
+
+        def granted():
+            return self.volatile.conn.execute(
+                "SELECT role, operation_id, kind, request_fingerprint, revision_after, state, "
+                "intended_mirror_sha256 FROM grants WHERE entry_id=? AND cas_id=? "
+                "AND role!='removed'",
+                key,
+            ).fetchone()
+
+        if grant := granted():
+            return grant
+        pending = self.volatile.conn.execute(
+            "SELECT operation_id FROM creation_intents "
+            "WHERE entry_id=? AND cas_id=? ORDER BY observed_revision DESC",
+            key,
+        ).fetchall()
+        for (operation,) in pending:
+            with self.shelf._mutex:
+                status = self.castle.operation(operation)
+                result = status.result
+                if status.state != "committed" or result is None:
+                    continue
+                if self.volatile.recover_grant(result):
+                    return granted()
+        return None
+
     def _prepare(self, entry_id: str, entry: Entry | None, record: DerivedRecord | None):
         shelf = self.shelf
         path = shelf.mirror_path(entry_id)
@@ -3136,17 +3165,13 @@ class _Run:
             if self.request.update and self.request.update.entry_id == entry_id
             else None
         )
-        grant = self.volatile.conn.execute(
-            "SELECT role, operation_id, kind, request_fingerprint, revision_after, state, "
-            "intended_mirror_sha256 FROM grants WHERE entry_id=? AND cas_id=? AND role!='removed'",
-            (entry_id, entry.cas_id),
-        ).fetchone()
         replaced = record is not None and record.source_cas_id != entry.cas_id
         if replaced and record.accepted_stage_sha256 is not None:
             # A recorded source change nulls the accepted identity in the same derived
             # transaction, so the old stage is never served for the new source (C-F026).
             record = self._supersede(record)
         if record is not None and record.state in ("legacy-verified", "legacy-unmatched"):
+            grant = self._creation_grant(entry)
             granted = grant is not None and grant[5] in ("granted", "materializing")
             if granted and (replaced or grant[0] == "explicit"):
                 # A positive creation grant made under this release: an explicit first
@@ -3163,7 +3188,7 @@ class _Run:
                 self._report(entry_id, "pending", "legacy-unmatched")
                 return None
         elif record is None or replaced:
-            return self._first(entry, record, grant, path, replaced)
+            return self._first(entry, record, self._creation_grant(entry), path, replaced)
         if update is not None:
             return self._update(entry, record, update, path)
         if record.state == "served-rows-damaged" and not (

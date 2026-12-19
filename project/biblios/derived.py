@@ -29,7 +29,7 @@ from contextlib import closing, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from castle.namespace import canonical_bytes
+from castle.namespace import MutationResult, canonical_bytes
 
 from biblios.control import ConsumerError, durable_writes, sync_directory
 
@@ -509,20 +509,46 @@ class VolatileStore:
                 ],
             )
 
-    def grant(self, operation_id: str, result) -> list[str]:
+    def recover_grant(self, result: MutationResult) -> bool:
+        """Finish a pending grant only for the request Castle actually committed."""
+        from biblios import cleanup
+        from biblios.shelf import _recorded_request
+
+        operation = result.operation_id
+        if not self.conn.execute(
+            "SELECT 1 FROM creation_intents WHERE operation_id=? AND observed_revision=? LIMIT 1",
+            (operation, result.revision_before),
+        ).fetchone():
+            return False
+        saved = self.stored_request(operation)
+        if not saved:
+            return False
+        if saved.startswith("{"):
+            request = _recorded_request(saved, result)
+            if request.kind == "duplicate":
+                # Castle orders a copy by source ID, including on older shelves.
+                request.args["identities"].sort(key=lambda pair: pair["source_id"])
+            saved = cleanup._fingerprint(request)
+        if saved != result.request_fingerprint:
+            return False
+        self.grant(operation, result)
+        return True
+
+    def grant(self, operation_id: str, result: MutationResult) -> list[str]:
         """After Castle committed ``result`` to this call: one grant per intent entry the
         result names; an affected id not in the intent receives none."""
         affected = set(result.affected_entry_ids)
         granted: list[str] = []
         with transaction(self.conn):
             rows = self.conn.execute(
-                "SELECT entry_id, role, cas_id FROM creation_intents WHERE operation_id=?",
-                (operation_id,),
+                "SELECT entry_id, role, cas_id FROM creation_intents "
+                "WHERE operation_id=? AND observed_revision=?",
+                (operation_id, result.revision_before),
             ).fetchall()
             for entry_id, role, cas_id in rows:
                 if entry_id not in affected:
                     continue
-                self.conn.execute(
+                cursor = self.conn.execute(
                     # A later grant for the same source replaces the role, but keeps the
                     # digest of a first mirror the core already wrote: those bytes stay
                     # recognizably its own (retained on removal, never the user's).
@@ -530,7 +556,8 @@ class VolatileStore:
                     "ON CONFLICT (entry_id, cas_id) DO UPDATE SET role=excluded.role, "
                     "operation_id=excluded.operation_id, kind=excluded.kind, "
                     "request_fingerprint=excluded.request_fingerprint, "
-                    "revision_after=excluded.revision_after, state='granted'",
+                    "revision_after=excluded.revision_after, state='granted' "
+                    "WHERE grants.revision_after < excluded.revision_after",
                     (
                         entry_id,
                         cas_id,
@@ -541,8 +568,12 @@ class VolatileStore:
                         result.revision_after,
                     ),
                 )
-                granted.append(entry_id)
-            self.conn.execute("DELETE FROM creation_intents WHERE operation_id=?", (operation_id,))
+                if cursor.rowcount:
+                    granted.append(entry_id)
+            self.conn.execute(
+                "DELETE FROM creation_intents WHERE operation_id=? AND observed_revision=?",
+                (operation_id, result.revision_before),
+            )
         return granted
 
     def record_request(self, operation_id: str, document: str) -> None:

@@ -444,25 +444,40 @@ def execute(
             ):
                 result = cleanup.remove(bound._shelf, compiled)
             else:
+                from biblios.derived import VOLATILE_NAME, VolatileStore
+
                 if saved.result is not None:
                     compiled = replace(compiled, expected_cas=saved.result.cas_binding)
-                if not replayed:
-                    cleanup.queue(bound._shelf, compiled)
                 volatile = None
-                if not replayed:
-                    intents = creation_intents(compiled.kind, compiled.args, bound._shelf._live())
-                    if intents:
-                        from biblios.derived import VolatileStore
-
-                        # Written inside this mutex hold, before Castle is called.
-                        volatile = VolatileStore(bound.binding.palace_root)
-                        volatile.record_intents(
-                            compiled.operation_id, request.expected_revision, intents
-                        )
-                dispatched = True
                 try:
+                    if not replayed:
+                        intents = creation_intents(compiled.kind, compiled.args, live)
+                        if intents:
+                            volatile = VolatileStore(bound.binding.palace_root)
+                            volatile.record_request(
+                                compiled.operation_id, cleanup._fingerprint(compiled)
+                            )
+                            volatile.record_intents(
+                                compiled.operation_id, request.expected_revision, intents
+                            )
+                        cleanup.queue(bound._shelf, compiled)
+                    dispatched = True
                     result = execute_namespace(handle, compiled, sources)
-                    if volatile is not None:
+                    if (
+                        replayed
+                        and compiled.kind
+                        in ("create-file", "replace-content", "duplicate", "import-folder")
+                        and (bound.binding.palace_root / VOLATILE_NAME).is_file()
+                    ):
+                        # Earlier bindings saved the intent without a fingerprint.
+                        # Only Castle's acceptance of the exact original request can
+                        # finish one of those grants.
+                        volatile = VolatileStore(bound.binding.palace_root)
+                    if volatile is not None and (
+                        not replayed
+                        or volatile.stored_request(compiled.operation_id)
+                        in (None, result.request_fingerprint)
+                    ):
                         volatile.grant(compiled.operation_id, result)
                 finally:
                     if volatile is not None:
