@@ -254,6 +254,74 @@ def test_replaced_entry_is_refused_until_its_new_chunks_are_indexed(tmp_path: Pa
         assert "fresnel" not in fresh.hits[0].chunk.lower()
 
 
+def test_status_reads_one_snapshot_across_an_acceptance(tmp_path, monkeypatch):
+    """A single file moves between two counters in the same acceptance transaction."""
+    import hashlib
+    from concurrent.futures import ThreadPoolExecutor
+
+    from biblios import core
+    from biblios.derived import DerivedStore
+    from biblios.pipeline import ConversionResult
+    from tests.consumer_fixtures import consumer_fixture, identifier, lane_pipeline
+
+    fixture = consumer_fixture(tmp_path)
+    try:
+        owner = fixture.bound
+        entry = owner.curate(fixture.request()).mutation.affected_entry_ids[0]
+        pipeline = lane_pipeline(fixture, [])
+        pipeline.converter = lambda request: ConversionResult(
+            "unconverted", "", "injected", "1", "unsupported"
+        )
+        owner.derive(pipeline, entry, operation_id=identifier())
+        path = owner._shelf.mirror_path(entry)
+        path.write_text("# Body\n\nSupplied by owner.\n")
+        previous = hashlib.sha256(path.read_bytes()).hexdigest()
+        waiting, release, committed = (threading.Event() for _ in range(3))
+        accept, counter = core._Run._accept, DerivedStore.counter
+
+        def counts():
+            status = owner.status()
+            return status.searchable, status.unconverted
+
+        def pause(*args):
+            waiting.set()
+            assert release.wait(20)
+            result = accept(*args)
+            committed.set()
+            return result
+
+        def interleave(store, key):
+            result = counter(store, key)
+            if store.read_only and key == "state:accepted" and waiting.is_set():
+                release.set()
+                assert committed.wait(20)
+            return result
+
+        assert counts() == (0, 1)
+        monkeypatch.setattr(core._Run, "_accept", pause)
+        monkeypatch.setattr(DerivedStore, "counter", interleave)
+        with ThreadPoolExecutor(1) as pool:
+            task = pool.submit(
+                owner.update_mirror,
+                pipeline,
+                entry,
+                operation_id=identifier(),
+                expected_sha256=previous,
+                markdown="# Body\n\nConverted.\n",
+            )
+            try:
+                assert waiting.wait(20)
+                observed = counts()
+                assert committed.is_set()
+            finally:
+                release.set()
+            assert task.result().accepted
+        assert counts() == (1, 0)
+        assert observed in ((0, 1), (1, 0)), "status combined counts from two different commits"
+    finally:
+        fixture.close()
+
+
 def test_status_reads_a_committed_view_while_a_worker_reconciles(tmp_path: Path) -> None:
     """Failure mode: a reader in another thread observes the writer's vacated rows, so an
     entry disappears from listings, or a curation call during a step is lost or reported

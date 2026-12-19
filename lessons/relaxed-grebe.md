@@ -38,6 +38,9 @@ occurrences:
 - date: '2026-12-19'
   ref: An earlier grant that returned false left its key available to approve another
     file
+- date: '2026-12-19'
+  ref: "Removing one file before replay of an interrupted parallel pass required redacting\
+    \ that dispatch while preserving its sibling\u2019s uncertain result"
 ---
 
 A retry after a committed tag change followed the original file correctly. When the writer stopped before Castle reserved the operation, the retry tagged a replacement at the reused path. Removing the file had scrubbed the old request along with the selected identifiers. Interrupt on both sides of dispatch, close the original lifetime, permanently remove the target and put another file at the same path. Compare the new file, the old outcome and the revision as well as the retry response. Repeat without a competing change to prove that the unchanged request still works.

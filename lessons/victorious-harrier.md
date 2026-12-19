@@ -21,6 +21,12 @@ occurrences:
 - date: '2026-12-19'
   ref: "A caller acknowledged a resumed edit between the lost acceptance and the explicit\
     \ resumer\u2019s retry"
+- date: '2026-12-19'
+  ref: A status read between maintained counts straddled one acceptance and missed
+    the only file
+- date: '2026-12-19'
+  ref: Replaying a completed file request between reader settlement and reopening
+    changed the accepted database journal
 ---
 
 An ordinary pass can commit its file result before it considers pending rows. A test that covers each call alone cannot tell whether another caller can make that result disappear or skip an explicitly requested row check. Pause on both sides of the handoff. Check the original reply, the replay under the same operation ID and the outstanding work in each store. An explicit sweep must reveal a refusal even when a separate file receipt can be recovered.

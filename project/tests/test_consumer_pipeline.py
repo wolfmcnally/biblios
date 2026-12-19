@@ -230,6 +230,48 @@ def test_a_failure_after_the_index_commit_stays_unaccepted_and_resumes_without_p
         fixture.close()
 
 
+@pytest.mark.parametrize("width", [1, 2], ids=["serial", "overlapped"])
+def test_a_lost_embedding_dispatch_is_not_sent_again_by_the_same_id(
+    tmp_path: Path, width: int
+) -> None:
+    """An invocation can reach the provider without leaving either rows or a reply."""
+
+    class LostReply(BaseException):
+        pass
+
+    class Processing(HashEmbedder):
+        max_concurrency = width
+
+        def embed(self, texts):
+            super().embed(texts)
+            raise LostReply
+
+    fixture = consumer_fixture(tmp_path)
+    try:
+        attempted = Processing()
+        pipeline, conversions = _lane(fixture, embedder=attempted)
+        pipeline.policy = replace(pipeline.policy, max_concurrency=width)
+        entry = _create(fixture, "uncertain.txt", b"Exact caller work.")
+        key = identifier()
+        with pytest.raises(LostReply):
+            fixture.bound.derive(pipeline, entry, operation_id=key)
+        assert len(attempted.calls) == 1
+        working = HashEmbedder()
+        pipeline.embedder = working
+        owner = fixture.reopen()
+        reply = owner.derive(pipeline, entry, operation_id=key)
+        assert not working.calls, "an interrupted operation dispatched the same input twice"
+        assert _outcome(reply, entry) == ("uncertain", "external-outcome-uncertain")
+        assert not reply.accepted and reply.replayed and len(conversions) == 1
+        assert owner.derive(pipeline, entry, operation_id=key) == reply
+        approved = owner.derive(pipeline, entry, operation_id=identifier(), retry_uncertain=True)
+        assert approved.accepted and len(working.calls) == 1
+        assert fixture.reopen().derive(pipeline, entry, operation_id=key) == reply
+        assert len(working.calls) == len(conversions) == 1
+    finally:
+        fixture.close()
+
+
 def test_an_uncertain_embedding_requires_an_explicit_retry(tmp_path: Path) -> None:
     """Failure mode: an embedding call whose outcome is unknown is hidden, or the
     completed conversion is dispatched again when it is retried."""
@@ -464,6 +506,54 @@ def test_a_completed_operation_replays_and_a_conflicting_request_refuses(
         fixture.close()
 
 
+@pytest.mark.parametrize("callback", ["converter", "renderer"])
+def test_approval_to_retry_an_uncertain_callback_applies_once(
+    tmp_path: Path, callback: str
+) -> None:
+    """Even a request that authorizes another attempt can itself lose the reply."""
+
+    class Lost(BaseException):
+        pass
+
+    fixture = consumer_fixture(tmp_path)
+    try:
+        entry = _create(fixture, "uncertain.txt", b"One approved retry")
+        pipeline, _ = _lane(fixture)
+        original = getattr(pipeline, callback)
+        attempted = []
+
+        def interrupted(value):
+            attempted.append(value)
+            if len(attempted) == 1:
+                raise RuntimeError("provider did not reply")
+            if len(attempted) == 2:
+                raise Lost
+            return original(value)
+
+        setattr(pipeline, callback, interrupted)
+        first = fixture.bound.derive(pipeline, entry, operation_id=identifier())
+        assert first.outcome(entry).outcome == "uncertain"
+        key = identifier()
+        with pytest.raises(Lost):
+            fixture.bound.derive(pipeline, entry, operation_id=key, retry_uncertain=True)
+        owner = fixture.reopen()
+        reply = owner.derive(pipeline, entry, operation_id=key, retry_uncertain=True)
+        assert len(attempted) == 2, "one approval dispatched the callback twice"
+        assert reply.replayed and _outcome(reply, entry) == (
+            "uncertain",
+            "external-outcome-uncertain",
+        )
+        assert not owner.derive(pipeline, entry, operation_id=identifier()).accepted
+        assert len(attempted) == 2
+        assert owner.derive(
+            pipeline, entry, operation_id=identifier(), retry_uncertain=True
+        ).accepted
+        assert owner.derive(pipeline, entry, operation_id=key, retry_uncertain=True) == reply
+        assert len(attempted) == 3
+    finally:
+        fixture.close()
+
+
 def test_an_external_failure_is_never_blindly_retried(tmp_path: Path) -> None:
     """Failure mode: a converter failure with an unknown outcome is dispatched again
     without the caller's explicit retry, or its message becomes the reported code."""
@@ -565,6 +655,50 @@ def test_document_refusal_configuration_failure_and_late_cancellation_stay_disti
             ["document", "configuration", "late"],
         )
         assert not fixture.bound._shelf.mirror_path(first).exists()
+    finally:
+        fixture.close()
+
+
+@pytest.mark.parametrize("step", ["conversion", "embedding"])
+def test_cancellation_while_recording_dispatch_stops_the_call(tmp_path, monkeypatch, step):
+    """A blocked write can consume the caller's remaining time before the send."""
+    from threading import Event
+
+    from biblios import core
+
+    fixture = consumer_fixture(tmp_path)
+    try:
+        pipeline, conversions = _lane(fixture)
+        owner = fixture.bound
+        entry = _create(fixture, "stopped.txt", b"Stop before the provider")
+        reembed = ()
+        if step == "embedding":
+            assert owner.derive(pipeline, entry, operation_id=identifier()).accepted
+            reembed = (entry,)
+        before = len(conversions), len(pipeline.embedder.calls)
+        request = BringCurrentRequest(identifier(), (entry,), reembed=reembed)
+        stop = Event()
+        record = core._Run._record_dispatch
+
+        def cancel(run, entry):
+            position = record(run, entry)
+            stop.set()
+            return position
+
+        with monkeypatch.context() as fault:
+            fault.setattr(core._Run, "_record_dispatch", cancel)
+            reply = owner.bring_current(
+                pipeline, request, control=CallControl(cancelled=stop.is_set)
+            )
+        assert stop.is_set()
+        assert (len(conversions), len(pipeline.embedder.calls)) == before, (
+            "provider called after cancellation during the write"
+        )
+        assert _outcome(reply, entry) == ("pending", "cancelled")
+        fresh = fixture.reopen()
+        assert fresh.bring_current(pipeline, request).replayed
+        assert fresh.bring_current(pipeline, replace(request, operation_id=identifier())).accepted
+        assert len(pipeline.embedder.calls) == before[1] + 1
     finally:
         fixture.close()
 

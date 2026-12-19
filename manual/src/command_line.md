@@ -110,7 +110,7 @@ Every command requires `--shelf DIRECTORY`. Namespace paths refer to entries ins
 
 `add`, `mkdir`, `update`, `rename`, `move`, `copy`, `remove`, `set-tags` and `grant` accept `--operation-id ID`. Save the ID and repeat the exact command to recover a lost reply. A keyed `set-tags` retry returns the original file's current entry after a move or later edit. It refuses a retired request or a conflict. Without the key, each call edits the file currently at the path.
 
-For `reconcile`, save a fresh UUID before starting a file pass. Supply it with `--operation-id` and repeat the same command after a lost reply. An existing receipt replays without setting up a provider or starting row work. A replay with `yielded` can contain just the files already accepted. Review pending work before starting a new pass with a new UUID. Omitting the option starts a fresh pass.
+For `reconcile`, save a fresh UUID before starting a file pass. Supply it with `--operation-id` and repeat the same command after a lost reply. An existing receipt replays without setting up a provider or starting row work. A replay with `yielded` can include only part of the requested work. Check any `uncertain` result with the provider before starting a new pass with a new UUID. A fresh pass can repeat embedding charges. Omitting the option starts a fresh pass.
 
 For `grant`, use one nonempty ID per approval. A reply of `true` means the command granted permission. A reply of `false` means it added no permission. This includes a retry after indexing has used the grant. A different file at the same path cannot use the saved ID. On `operation-conflict`, inspect the file before deciding whether to grant it permission with a new ID.
 

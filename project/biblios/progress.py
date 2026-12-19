@@ -299,6 +299,8 @@ def _index_status(shelf: Shelf, include_rows: bool) -> IndexStatus:
     store = read_derived(shelf.palace_store)
     if store is not None:
         try:
+            # One acceptance can move a file between counters while status runs.
+            store.conn.execute("BEGIN")
             counts = {key: store.counter("state:" + key) for key in counts}
             counts["isolated"] = store.counter("state:served-rows-damaged")
             observed = store.conn.execute(

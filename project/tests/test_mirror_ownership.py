@@ -669,7 +669,46 @@ def test_a_visible_first_mirror_is_not_proof_of_a_directory_flush(seeded, monkey
     assert len(calls) == before[0]
 
 
+def test_an_unrecordable_edit_never_reaches_the_provider(seeded, monkeypatch):
+    """Refusing the pre-send record preserves the visible file and the old index."""
+    from biblios.derived import DerivedStore
+
+    fixture, pipeline, entry, _ = seeded
+    bound = fixture.bound
+    bound.enable_vector_feed()
+    tip = bound.vector_status().last_seq
+    old = bound._shelf.mirror_path(entry).read_bytes()
+    args = dict(
+        operation_id=identifier(), markdown=_edited("New lamp power."), expected_sha256=_sha(old)
+    )
+    calls = len(pipeline.embedder.calls)
+    initialize = DerivedStore.__init__
+
+    def refuse(store, *args, **kwargs):
+        initialize(store, *args, **kwargs)
+        if not store.read_only:
+            store.conn.execute(
+                "CREATE TEMP TRIGGER deny_step BEFORE INSERT ON operation_entries "
+                "BEGIN SELECT RAISE(ABORT, 'cannot record this dispatch'); END"
+            )
+
+    with monkeypatch.context() as fault:
+        fault.setattr(DerivedStore, "__init__", refuse)
+        reply = bound.update_mirror(pipeline, entry, **args)
+    assert len(pipeline.embedder.calls) == calls, "sent the edit before recording dispatch"
+    assert _outcome(reply, entry) == ("pending", "dispatch-checkpoint-failed")
+    owner = fixture.reopen()
+    assert owner.update_mirror(pipeline, entry, **args).replayed
+    assert owner.vector_status().last_seq == tip
+    assert owner.read(entry).text.encode() == old
+    assert len(pipeline.embedder.calls) == calls
+    args["operation_id"] = identifier()
+    assert owner.update_mirror(pipeline, entry, **args).accepted
+    assert len(pipeline.embedder.calls) == calls + 1
+
+
 def test_a_lost_acceptance_commit_reply_uses_the_saved_outcome(seeded, monkeypatch):
+    import json
     import sqlite3
     from contextlib import contextmanager
 
@@ -695,9 +734,12 @@ def test_a_lost_acceptance_commit_reply_uses_the_saved_outcome(seeded, monkeypat
             and conn.execute(
                 "SELECT 1 FROM sqlite_master WHERE name='operation_entries'"
             ).fetchone()
-            and conn.execute(
-                "SELECT result FROM operation_entries WHERE operation_id=?", (key,)
-            ).fetchone()
+            and any(
+                json.loads(document)["accepted"]
+                for (document,) in conn.execute(
+                    "SELECT result FROM operation_entries WHERE operation_id=?", (key,)
+                )
+            )
         ):
             interrupted.append(True)
             raise sqlite3.OperationalError("lost acknowledgment")

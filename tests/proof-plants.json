@@ -287,6 +287,16 @@
       "with": "    palace = load_palace_settings(paths[:1], root=root)\n"
     }
   },
+  "pytest:project/tests/test_consumer_binding.py::test_a_completed_file_replay_preserves_the_readable_checkpoint": {
+    "command": "./bin/test -n 0 'project/tests/test_consumer_binding.py::test_a_completed_file_replay_preserves_the_readable_checkpoint' -q --tb=short",
+    "defect": "Reopen the accepted database for writing before returning the receipt.",
+    "expect": "readable-checkpoint-required",
+    "plant": {
+      "path": "project/biblios/core.py",
+      "replace": "                    result = _result_from(prior[1])",
+      "with": "                    DerivedStore(root).close()\n                    result = _result_from(prior[1])"
+    }
+  },
   "pytest:project/tests/test_consumer_binding.py::test_grant_key_cannot_vouch_for_another_mirror_digest": {
     "command": "./bin/test -n 0 'project/tests/test_consumer_binding.py::test_grant_key_cannot_vouch_for_another_mirror_digest' -q --tb=short",
     "defect": "Exclude the mirror digest from an explicit approval fingerprint.",
@@ -375,6 +385,66 @@
       "path": "project/biblios/history.py",
       "replace": "        if value.request is not None:",
       "with": "        if value.request is not None and not value.entry_ids:"
+    }
+  },
+  "pytest:project/tests/test_consumer_pipeline.py::test_a_lost_embedding_dispatch_is_not_sent_again_by_the_same_id[overlapped]": {
+    "command": "./bin/test -n 0 'project/tests/test_consumer_pipeline.py::test_a_lost_embedding_dispatch_is_not_sent_again_by_the_same_id[overlapped]' -q --tb=short",
+    "defect": "Skip recording the first overlapped dispatch.",
+    "expect": "an interrupted operation dispatched the same input twice",
+    "plant": {
+      "path": "project/biblios/core.py",
+      "replace": "self._before_send(job.prepared, first=job.sent == 0)",
+      "with": "self._before_send(job.prepared, first=False)"
+    }
+  },
+  "pytest:project/tests/test_consumer_pipeline.py::test_a_lost_embedding_dispatch_is_not_sent_again_by_the_same_id[serial]": {
+    "command": "./bin/test -n 0 'project/tests/test_consumer_pipeline.py::test_a_lost_embedding_dispatch_is_not_sent_again_by_the_same_id[serial]' -q --tb=short",
+    "defect": "Skip recording the first serial dispatch.",
+    "expect": "an interrupted operation dispatched the same input twice",
+    "plant": {
+      "path": "project/biblios/core.py",
+      "replace": "self._before_send(prepared, first=start == 0)",
+      "with": "self._before_send(prepared, first=False)"
+    }
+  },
+  "pytest:project/tests/test_consumer_pipeline.py::test_approval_to_retry_an_uncertain_callback_applies_once[converter]": {
+    "command": "./bin/test -n 0 'project/tests/test_consumer_pipeline.py::test_approval_to_retry_an_uncertain_callback_applies_once[converter]' -q --tb=short",
+    "defect": "Omit the provisional receipt when recording the converter dispatch.",
+    "expect": "one approval dispatched the callback twice",
+    "plant": {
+      "path": "project/biblios/core.py",
+      "replace": "                if document[\"state\"] in (\"dispatched\", \"render-dispatched\"):\n                    dispatch = self._record_dispatch(entry)",
+      "with": "                if document[\"state\"] == \"render-dispatched\":\n                    dispatch = self._record_dispatch(entry)"
+    }
+  },
+  "pytest:project/tests/test_consumer_pipeline.py::test_approval_to_retry_an_uncertain_callback_applies_once[renderer]": {
+    "command": "./bin/test -n 0 'project/tests/test_consumer_pipeline.py::test_approval_to_retry_an_uncertain_callback_applies_once[renderer]' -q --tb=short",
+    "defect": "Omit the provisional receipt when recording the renderer dispatch.",
+    "expect": "one approval dispatched the callback twice",
+    "plant": {
+      "path": "project/biblios/core.py",
+      "replace": "                if document[\"state\"] in (\"dispatched\", \"render-dispatched\"):\n                    dispatch = self._record_dispatch(entry)",
+      "with": "                if document[\"state\"] == \"dispatched\":\n                    dispatch = self._record_dispatch(entry)"
+    }
+  },
+  "pytest:project/tests/test_consumer_pipeline.py::test_cancellation_while_recording_dispatch_stops_the_call[conversion]": {
+    "command": "./bin/test -n 0 'project/tests/test_consumer_pipeline.py::test_cancellation_while_recording_dispatch_stops_the_call[conversion]' -q --tb=short",
+    "defect": "Omit the final pre-send conversion check.",
+    "expect": "provider called after cancellation during the write",
+    "plant": {
+      "path": "project/biblios/core.py",
+      "replace": "                try:\n                    self.control.check(\"conversion\")\n                except ConsumerError:",
+      "with": "                try:\n                    pass\n                except ConsumerError:"
+    }
+  },
+  "pytest:project/tests/test_consumer_pipeline.py::test_cancellation_while_recording_dispatch_stops_the_call[embedding]": {
+    "command": "./bin/test -n 0 'project/tests/test_consumer_pipeline.py::test_cancellation_while_recording_dispatch_stops_the_call[embedding]' -q --tb=short",
+    "defect": "Omit the final pre-send embedding check.",
+    "expect": "provider called after cancellation during the write",
+    "plant": {
+      "path": "project/biblios/core.py",
+      "replace": "        self.control.check(\"embedding\", effect=\"none\" if first else \"uncertain\")",
+      "with": "        pass"
     }
   },
   "pytest:project/tests/test_consumer_responsiveness.py::test_a_source_change_during_the_provider_window_is_never_published_over[delete]": {
@@ -883,7 +953,7 @@
     "expect": "lost the accepted prefix of an interrupted batch",
     "plant": {
       "path": "project/biblios/core.py",
-      "replace": "            redacted=any(step.redacted for step in steps),",
+      "replace": "            redacted=redacted,",
       "with": "            redacted=False,"
     }
   },
@@ -893,8 +963,8 @@
     "expect": "recovery committed the index twice",
     "plant": {
       "path": "project/biblios/core.py",
-      "replace": "            return self._interrupted_result()",
-      "with": "            return None"
+      "replace": "                replay = run._interrupted_result()",
+      "with": "                replay = None"
     }
   },
   "pytest:project/tests/test_mirror_ownership.py::test_an_interrupted_update_publishes_once_and_preserves_later_edits[after]": {
@@ -949,12 +1019,22 @@
   },
   "pytest:project/tests/test_mirror_ownership.py::test_an_interrupted_update_publishes_once_and_preserves_later_edits[superseded]": {
     "command": "./bin/test -n 0 'project/tests/test_mirror_ownership.py::test_an_interrupted_update_publishes_once_and_preserves_later_edits[superseded]' -q --tb=short",
-    "defect": "Discard each acceptance before the final operation result is known.",
+    "defect": "Lose the interrupted receipt after the current edit has superseded it.",
     "expect": "retry replaced a subsequent edit",
     "plant": {
       "path": "project/biblios/core.py",
-      "replace": "            self._record_acceptance(step)\n",
-      "with": "            pass\n"
+      "replace": "                replay = run._interrupted_result()",
+      "with": "                replay = None"
+    }
+  },
+  "pytest:project/tests/test_mirror_ownership.py::test_an_unrecordable_edit_never_reaches_the_provider": {
+    "command": "./bin/test -n 0 'project/tests/test_mirror_ownership.py::test_an_unrecordable_edit_never_reaches_the_provider' -q --tb=short",
+    "defect": "Proceed after the dispatch write failed.",
+    "expect": "sent the edit before recording dispatch",
+    "plant": {
+      "path": "project/biblios/core.py",
+      "replace": "                raise ConsumerError(\"dispatch-checkpoint-failed\", stage=\"embedding\") from error",
+      "with": "                pass"
     }
   },
   "pytest:project/tests/test_mirror_ownership.py::test_mirror_recovery_retries_directory_flushes_before_acceptance": {
@@ -1001,6 +1081,16 @@
       "path": "project/biblios/core.py",
       "replace": "covered = self._covered_revision(revision)",
       "with": "covered = self._covered_revision(self.revision)"
+    }
+  },
+  "pytest:project/tests/test_progress.py::test_status_reads_one_snapshot_across_an_acceptance": {
+    "command": "./bin/test -n 0 'project/tests/test_progress.py::test_status_reads_one_snapshot_across_an_acceptance' -q --tb=short",
+    "defect": "Read counters on independent snapshots.",
+    "expect": "status combined counts from two different commits",
+    "plant": {
+      "path": "project/biblios/progress.py",
+      "replace": "            store.conn.execute(\"BEGIN\")",
+      "with": "            pass"
     }
   },
   "pytest:project/tests/test_reconcile.py::test_curate_reconcile_search_follows_the_phase_scenario": {

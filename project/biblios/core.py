@@ -43,6 +43,7 @@ from biblios.control import (
 from biblios.derived import (
     ACCEPTED_MARKER,
     GRANULARITY_NS,
+    SCHEMA_VERSION,
     DerivedRecord,
     DerivedStore,
     StatIdentity,
@@ -2152,19 +2153,32 @@ def _bring_current(
         prior = None
         if store := read_derived(root):
             with closing(store):
+                if store.meta("schema") != str(SCHEMA_VERSION):
+                    raise ConsumerError("derived-store-unsupported", stage="index")
                 prior = store.conn.execute(
                     "SELECT request_sha256, result FROM operations WHERE operation_id=?",
                     (request.operation_id,),
                 ).fetchone()
-        if prior is not None and prior[0] != wanted:
-            raise ConsumerError("operation-conflict", stage="index")
+                if prior is not None and prior[0] != wanted:
+                    raise ConsumerError("operation-conflict", stage="index")
+                # A writable accepted store would invalidate the readable checkpoint.
+                # Even a retry of interrupted cleanup writes only the volatile store.
+                if prior is not None and prior[1] is not None:
+                    result = _result_from(prior[1])
+                    if any(item.code == "stage-cleanup-required" for item in result.entries):
+                        with closing(VolatileStore(root)) as temporary:
+                            run = _Run(
+                                bound, request, authority, control, should_yield, store, temporary
+                            )
+                            run._settle_accepted(result)
+                    return result
         # Keep a new request's provider probe before any writable store bootstrap.
         pipeline = prepare() if prior is None else None
         with opened(root, read_only=False) as (derived, volatile):
             assert volatile is not None
             run = _Run(bound, request, authority, control, should_yield, derived, volatile)
             if prior is not None:
-                replay = run.replay(prior[1])
+                replay = run._interrupted_result()
                 if replay is not None:
                     return replay
             return run.execute(wanted, pipeline if pipeline is not None else prepare())
@@ -2323,14 +2337,6 @@ class _Run:
 
     # -- entry ---------------------------------------------------------------------------
 
-    def replay(self, document: str | None) -> BringCurrentResult | None:
-        if document is None:
-            return self._interrupted_result()
-        result = _result_from(document)
-        if any(item.code == "stage-cleanup-required" for item in result.entries):
-            self._settle_accepted(result)
-        return result
-
     def execute(self, wanted: str, pipeline: ConsumerPipeline) -> BringCurrentResult:
         self.pipeline = pipeline
         from palace.index import call_scope
@@ -2351,7 +2357,7 @@ class _Run:
             return self._execute(wanted, usage)
 
     def _interrupted_result(self) -> BringCurrentResult | None:
-        """Close a lost call at its last acceptance. Its entries may since have changed."""
+        """Recover accepted entries and unresolved sends, even after a later edit."""
         request = self.request
         steps = [
             _result_from(document)
@@ -2360,9 +2366,18 @@ class _Run:
                 (request.operation_id,),
             )
         ]
-        if not steps:
-            return None  # no acceptance yet, resume the saved stage if one exists
-        entries = tuple(item for step in steps for item in step.entries)
+        # A later acceptance replaces that entry's provisional dispatch outcome.
+        # A stage still waiting at B2 or later can instead resume its stored rows.
+        latest = {item.entry_id: item for step in steps for item in step.entries}
+        entries = tuple(
+            item
+            for item in latest.values()
+            if item.outcome != "uncertain" or not self._staged_dispatch(item.entry_id)
+        )
+        accepted = tuple(item for step in steps for item in step.accepted)
+        redacted = any(step.redacted for step in steps)
+        if not entries and not accepted and not redacted:
+            return None
         requested = self._named_entries()
         # A discovery pass has no frozen list of unreached entries. Only the
         # ordinary end of a pass can attest that discovery was exhaustive.
@@ -2372,8 +2387,8 @@ class _Run:
         result = replace(
             steps[-1],
             entries=entries,
-            accepted=tuple(item for step in steps for item in step.accepted),
-            redacted=any(step.redacted for step in steps),
+            accepted=accepted,
+            redacted=redacted,
             yielded=yielded,
             swept=request.sweep,
         )
@@ -2381,6 +2396,16 @@ class _Run:
         with transaction(self.derived.conn):
             self._save_result(result)
         return result
+
+    def _staged_dispatch(self, entry_id: str) -> bool:
+        """Leave a matching stage for the normal verification and authority checks."""
+        row = self.volatile.conn.execute(
+            "SELECT canonical, stage_sha256 FROM stages WHERE entry_id=?", (entry_id,)
+        ).fetchone()
+        if row is None:
+            return False
+        stage = _parse_stage(bytes(row[0]), row[1])
+        return stage.entry.entry_id == entry_id and stage.operation_id == self.request.operation_id
 
     def _settle_accepted(self, result: BringCurrentResult) -> None:
         """B5 committed but its staging transaction may have been interrupted."""
@@ -2671,9 +2696,7 @@ class _Run:
                 if self._throttle_seen(active):
                     return
                 try:
-                    self.control.check("embedding")
-                    self.control.check("embedding", effect="uncertain")
-                    self._fence(job.prepared)
+                    self._before_send(job.prepared, first=job.sent == 0)
                 except ConsumerError as error:
                     job.failures.append((job.sent, error))
                     self._settle(job)
@@ -3198,9 +3221,8 @@ class _Run:
     def _contained(self, entry_id: str, step: Callable[[], object]) -> object:
         """Run one step of an entry's preparation; ``False`` once its failure is reported.
 
-        Nothing is persisted before B2, so a failure while preparing (a store, file or
-        provider error) is scoped to its entry: reported with its cause, marks kept for
-        the next call, and the call continues with the rest."""
+        Preparation can record dispatches and checkpoints but never publishes a
+        stage. A failure is reported for its entry and the other entries continue."""
         try:
             return step()
         except ConsumerError as error:
@@ -3930,13 +3952,25 @@ class _Run:
             self._report(entry.entry_id, "pending", "checkpoint-seal-refused")
             return None
 
+        dispatch: int | None = None
+
         def save(**values) -> None:
+            nonlocal dispatch
             document.update(values)
             with transaction(self.derived.conn):
                 self.derived.conn.execute(
                     "INSERT OR REPLACE INTO checkpoints VALUES (?, ?, ?, ?)",
                     (key, entry.entry_id, entry.cas_id, json.dumps(document, sort_keys=True)),
                 )
+                # The checkpoint is shared by future operations on the source.
+                # Only this invocation's durable answer settles its own dispatch.
+                if document["state"] in ("dispatched", "render-dispatched"):
+                    dispatch = self._record_dispatch(entry)
+                elif dispatch is not None:
+                    self.derived.conn.execute(
+                        "DELETE FROM operation_entries WHERE position=?", (dispatch,)
+                    )
+                    dispatch = None
 
         def sealed(**values) -> str | None:
             """Persist freshly produced content with its seal, or record the refusal
@@ -3985,13 +4019,21 @@ class _Run:
         else:
             self._progress(entry.entry_id, "converting")
             source = self.bound.download(entry.entry_id, control=self.control)
-            save(state="dispatched")
             scratch = self.bound.binding.scratch_root / "consumer"
             scratch.mkdir(parents=True, exist_ok=True)
             with tempfile.TemporaryDirectory(dir=scratch) as temporary:
                 conversion_request = ConversionRequest(
                     source, entry.metadata.media_type, Path(temporary)
                 )
+                save(state="dispatched")
+                try:
+                    self.control.check("conversion")
+                except ConsumerError:
+                    # This attempt never reached the converter. A previous
+                    # unanswered dispatch still needs the caller's approval.
+                    if row is None:
+                        self.derived.conn.execute("DELETE FROM checkpoints WHERE key=?", (key,))
+                    raise
                 try:
                     result = self.pipeline.converter(conversion_request)
                 except ConversionConfigurationError as error:
@@ -4438,6 +4480,33 @@ class _Run:
         except (ConsumerError, ValueError, KeyError, TypeError):
             return None
 
+    def _record_dispatch(self, entry: Entry) -> int:
+        """An unanswered callback can never be authorized twice by one request."""
+        item = EntryOutcome(entry.entry_id, "uncertain", "external-outcome-uncertain")
+        position = self._record_step(
+            BringCurrentResult(
+                self.request.operation_id,
+                self.revision,
+                (item,),
+                (),
+                provider_calls=self.provider_calls,
+            )
+        )
+        if position is None:
+            raise ConsumerError("operation-conflict", stage="index")
+        return position
+
+    def _before_send(self, prepared: _Prepared, *, first: bool) -> None:
+        """Reserve the entry on the calling thread before its first embedding slice."""
+        self.control.check("embedding")
+        self._fence(prepared)
+        if first:
+            try:
+                self._record_dispatch(prepared.entry)
+            except (sqlite3.Error, OSError) as error:
+                raise ConsumerError("dispatch-checkpoint-failed", stage="embedding") from error
+        self.control.check("embedding", effect="none" if first else "uncertain")
+
     def _send(self, entry: Entry, revision: int, batch: list[str]) -> list[list[float]]:
         """Recheck on the worker and before every physical retry, without sharing its stores."""
         from palace.index import call_scope
@@ -4467,10 +4536,8 @@ class _Run:
         answered = 0
         try:
             for start in range(0, len(inputs), EMBED_SLICE):
-                self.control.check("embedding")
                 batch = list(inputs[start : start + EMBED_SLICE])
-                self.control.check("embedding", effect="uncertain")
-                self._fence(prepared)
+                self._before_send(prepared, first=start == 0)
                 try:
                     returned = self._send(entry, self._checked_at[entry.entry_id], batch)
                 except _Superseded as error:
@@ -5218,13 +5285,14 @@ class _Run:
         self.volatile.mark_dirty([prepared.entry.entry_id], source="changed-while-staged")
         return None
 
-    def _record_acceptance(self, step: BringCurrentResult) -> None:
+    def _record_step(self, step: BringCurrentResult) -> int | None:
         # A completed call (including one that reported failure) stays immutable.
-        self.derived.conn.execute(
+        cursor = self.derived.conn.execute(
             "INSERT INTO operation_entries(operation_id, result) "
             "SELECT operation_id, ? FROM operations WHERE operation_id=? AND result IS NULL",
             (_result_document(step), step.operation_id),
         )
+        return cursor.lastrowid if cursor.rowcount else None
 
     @contextmanager
     def _accepting(self, accepted: AcceptedStage) -> Iterator[None]:
@@ -5340,12 +5408,12 @@ class _Run:
                 (accepted,),
                 provider_calls=prepared.provider_calls,
             )
-            self._record_acceptance(step)
+            self._record_step(step)
             if self.request.operation_id != stage.operation_id:
                 item = replace(item, embedded=0, reused=0)
                 # The caller may still have a separate edit or re-embedding to
                 # publish after helping this stage. Do not report that work done.
-                self._record_acceptance(
+                self._record_step(
                     replace(
                         step,
                         operation_id=self.request.operation_id,

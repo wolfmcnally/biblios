@@ -191,6 +191,25 @@ def test_dynamic_readonly_read_and_refused_write_create_no_sidecars(tmp_path: Pa
         fixture.close()
 
 
+def test_a_completed_file_replay_preserves_the_readable_checkpoint(tmp_path: Path) -> None:
+    """A receipt lookup after settlement must leave both databases readable."""
+    from tests.consumer_fixtures import lane_pipeline
+
+    fixture = consumer_fixture(tmp_path)
+    try:
+        entry = fixture.bound.curate(fixture.request()).mutation.affected_entry_ids[0]
+        pipeline = lane_pipeline(fixture, [])
+        key = identifier()
+        original = fixture.bound.derive(pipeline, entry, operation_id=key)
+        assert original.accepted
+        fixture.bound.checkpoint()
+        replay = fixture.reopen().derive(pipeline, entry, operation_id=key)
+        assert replay.replayed and replay.accepted == original.accepted
+        assert fixture.reopen(read_only=True).status().searchable == 1
+    finally:
+        fixture.close()
+
+
 def test_readonly_checkpoint_binds_both_databases_before_any_open(tmp_path: Path) -> None:
     """A matching chunk file cannot vouch for lost, unsettled or changed accepted state."""
     import sqlite3

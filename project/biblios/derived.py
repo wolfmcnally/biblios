@@ -115,8 +115,8 @@ _DERIVED_SCHEMA = (
         request_sha256 TEXT NOT NULL,
         result TEXT
     )""",
-    # Only while operations.result is NULL. Append each acceptance in its own
-    # transaction without rewriting the whole prefix on every file of a sweep.
+    # Only while operations.result is NULL. Append dispatches and acceptances
+    # without rewriting the whole prefix on every file of a sweep.
     """CREATE TABLE IF NOT EXISTS operation_entries (
         position INTEGER PRIMARY KEY,
         operation_id TEXT NOT NULL REFERENCES operations(operation_id),

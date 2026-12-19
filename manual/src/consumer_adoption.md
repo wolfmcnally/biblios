@@ -46,7 +46,7 @@ Capture one completed donor view and nominate it for a destination. Same-shelf i
 
 Keep the original request and operation ID. A retry after a lost reply returns the recorded outcome even if another edit has since taken effect. Use a fresh read or search for current content. During publication, search withholds the affected entry and reads can report `commit-in-flight` or `commit-during-read`. Other entries remain available. Reconcile uncertain provider work before retrying it.
 
-Each file commits independently. An interrupted pass can replay the entries it accepted before stopping. Check `yielded` and `pending_stages`, then use a fresh ID for remaining work. On `stage-cleanup-required`, retry the original request to finish cleanup. If you authenticate stages, record the acceptance and resume with your authority. Upgrade writers together after resolving outstanding work.
+Each file commits independently. An interrupted pass can replay accepted entries and report `uncertain` for a possible provider call without a saved reply. Check `yielded`, `pending_stages` and the provider's records. A fresh pass can repeat embedding charges. To authorize another attempt at conversion or rendering, use a new operation ID with `retry_uncertain=True`. On `stage-cleanup-required`, retry the original request to finish cleanup. If you authenticate stages, record the acceptance and resume with your authority. Upgrade writers together after resolving outstanding work.
 
 The writer's separate `checkpoint` prepares dynamic read-only access. Source distributions include a runnable `examples/consumer_binding.py` example with deterministic local providers.
 
