@@ -1363,6 +1363,16 @@
       "with": "    return sqlite3.connect(f\"file:{path}?mode=ro\", uri=True, isolation_level=None)"
     }
   },
+  "pytest:project/tests/test_search.py::test_search_cannot_split_a_folder_rename": {
+    "command": "./bin/test -n 0 'project/tests/test_search.py::test_search_cannot_split_a_folder_rename' -q --tb=short",
+    "defect": "Remove the common lock at final assembly while retaining the per-entry checks.",
+    "expect": "split folder rename",
+    "plant": {
+      "path": "project/biblios/search.py",
+      "replace": "        stack.enter_context(_locked_members(members, control))",
+      "with": "        pass"
+    }
+  },
   "pytest:project/tests/test_shelf.py::test_init_recovery_requires_the_exact_unpublished_stores": {
     "command": "./bin/test -n 0 'project/tests/test_shelf.py::test_init_recovery_requires_the_exact_unpublished_stores' -q --tb=short",
     "defect": "Reclaim components by top-level name without verifying the moved inventory.",

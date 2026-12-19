@@ -2,7 +2,8 @@
 
 from __future__ import annotations
 
-from contextlib import ExitStack
+from collections.abc import Iterable, Iterator
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -246,6 +247,17 @@ class _RerankerFence:
         pass  # Injected providers remain caller-owned.
 
 
+@contextmanager
+def _locked_members(members: Iterable[Shelf], control: CallControl | None) -> Iterator[None]:
+    """Use the same lock order for stack admission, assembly and final validation."""
+    from biblios.cleanup import locked
+
+    with ExitStack() as locks:
+        for shelf in sorted(members, key=lambda s: (s._namespace_id, s.shelf_id)):
+            locks.enter_context(locked(shelf, control, "search"))
+        yield
+
+
 def _execute(
     members,
     prepared,
@@ -314,6 +326,9 @@ def _execute(
                     allow, exclude_directory="rows" if exclude else None, on_unverified=unverified
                 ),
             )
+        # A single rename can change many paths. Recheck the complete result
+        # under one shelf view, after all ranking and grouping callbacks.
+        stack.enter_context(_locked_members(members, control))
         if selection is not None:
             hits = selection.assemble(ranked.hits, ranked.status)
             report = _distinct_report(ranked.distinct, len(hits), limit, refused)

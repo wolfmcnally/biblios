@@ -49,7 +49,7 @@ from biblios.progress import (
     index_status,
     recorded_identity_incomplete,
 )
-from biblios.search import Page, SearchResult, _page, search
+from biblios.search import Page, SearchResult, _locked_members, _page, search
 from biblios.shelf import Shelf
 from biblios.stack import Stack, StackResult, open_stack
 from biblios.tables import TableAccess
@@ -855,13 +855,6 @@ class BoundStack:
     def __init__(self, members: tuple[BoundShelf, ...], stack: Stack) -> None:
         self._members, self._stack = members, stack
 
-    @contextmanager
-    def _locked(self, control: CallControl) -> Iterator[None]:
-        with ExitStack() as locks:
-            for member in sorted(self._members, key=lambda item: item.binding.namespace_id):
-                locks.enter_context(locked(member._shelf, control, "search"))
-            yield
-
     def search(
         self,
         query: str,
@@ -905,7 +898,7 @@ class BoundStack:
         include_rows: bool = False,
     ) -> StackResult:
         try:
-            with self._locked(control):
+            with _locked_members(self._stack.shelves, control):
                 before = tuple(member._search_identity(control) for member in self._members)
                 views = (
                     None
@@ -925,7 +918,7 @@ class BoundStack:
                     _distinct=fenced(distinct, control),
                     include_rows=include_rows,
                 )
-            with self._locked(control):
+            with _locked_members(self._stack.shelves, control):
                 if tuple(member._search_identity(control) for member in self._members) != before:
                     raise ConsumerError("stale-view", stage="search")
                 control.check("search")

@@ -11,6 +11,56 @@ from biblios.testing import HashEmbedder, OverlapReranker
 from tests.support import GUIDE, NOTES, TIDE, legacy_remove, make_shelf
 
 
+def test_search_cannot_split_a_folder_rename(tmp_path, monkeypatch):
+    """One rename cannot leave two descendants under different parent names."""
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Event
+
+    from biblios.search import _ServingCheck
+
+    shelf, settings = make_shelf(tmp_path)
+    first = Event()
+    ready = Event()
+    original = _ServingCheck.hit
+
+    def rename():
+        assert first.wait(15)
+        # Let the first hit proceed once the rename commits or has to wait.
+        if shelf._mutex.acquire(blocking=False):
+            shelf._mutex.release()
+        else:
+            ready.set()
+        shelf.rename("old", "new")
+        ready.set()
+
+    def pause(check, *args):
+        hit = original(check, *args)
+        if hit and not first.is_set():
+            first.set()
+            assert ready.wait(15)
+        return hit
+
+    def paths():
+        result = shelf.search(
+            "kelp beds", limit=20, embedder=HashEmbedder(), reranker=OverlapReranker()
+        )
+        return {item.path for item in result.hits}
+
+    with shelf:
+        shelf.mkdir("old")
+        for name in ("red", "gold"):
+            shelf.add(f"old/{name}.txt", f"kelp beds near {name}".encode())
+        shelf.reconcile(settings, embedder=HashEmbedder())
+        with ThreadPoolExecutor(1) as pool:
+            monkeypatch.setattr(_ServingCheck, "hit", pause)
+            writer = pool.submit(rename)
+            during = paths()
+            writer.result(timeout=15)
+        after = paths()
+        assert after == {"new/red.txt", "new/gold.txt"}
+        assert during in ({"old/red.txt", "old/gold.txt"}, after), "split folder rename"
+
+
 def test_readers_cannot_redirect_a_database_to_a_sibling(tmp_path: Path) -> None:
     """A literal # can truncate an SQLite URI and discard its read-only option."""
     from biblios import BoundShelf, ConsumerError, VectorAcceleration, open_shelf, open_stack
