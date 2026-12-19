@@ -161,12 +161,12 @@
   },
   "pytest:project/tests/test_cleanup.py::test_cleanup_distinguishes_indexed_edits_from_renderings[earlier]": {
     "command": "./bin/test -n 0 'project/tests/test_cleanup.py::test_cleanup_distinguishes_indexed_edits_from_renderings[earlier]' -q --tb=short",
-    "defect": "Trust a retained digest without the corresponding conversion.",
+    "defect": "Trust both accepted digests without checking conversion ownership.",
     "expect": "lost an accepted edit",
     "plant": {
       "path": "project/biblios/history.py",
-      "replace": "                and store.has_rendering(entry_id, source, present)",
-      "with": "                and True"
+      "replace": "            if _rendered_copy(store, record, present):",
+      "with": "            if present == record.get(\"recorded_mirror_sha256\"):"
     }
   },
   "pytest:project/tests/test_cleanup.py::test_cleanup_distinguishes_indexed_edits_from_renderings[generated]": {
@@ -277,6 +277,16 @@
       "path": "project/biblios/history.py",
       "replace": "                if record_file.with_suffix(\".json\").exists():",
       "with": "                if True:"
+    }
+  },
+  "pytest:project/tests/test_cleanup.py::test_earlier_retention_of_a_restored_edit": {
+    "command": "./bin/test -n 0 'project/tests/test_cleanup.py::test_earlier_retention_of_a_restored_edit' -q --tb=short",
+    "defect": "Accept a legacy conversion match after intervening publications.",
+    "expect": "discarded restored edit",
+    "plant": {
+      "path": "project/biblios/history.py",
+      "replace": "            and current.served_seq in (0, 1, 2)",
+      "with": "            and current.served_seq >= 0"
     }
   },
   "pytest:project/tests/test_cleanup.py::test_embedding_stops_between_slices_and_before_a_physical_retry": {
@@ -1630,6 +1640,36 @@
       "path": "project/biblios/core.py",
       "replace": "                db.execute(\"PRAGMA foreign_keys=ON\")",
       "with": "                db.execute(\"PRAGMA journal_mode=WAL\")\n                db.execute(\"PRAGMA foreign_keys=ON\")"
+    }
+  },
+  "pytest:project/tests/test_stage_cancellation.py::test_replacement_after_cancellation_preserves_only_authored_mirrors[displaced]": {
+    "command": "./bin/test -n 0 'project/tests/test_stage_cancellation.py::test_replacement_after_cancellation_preserves_only_authored_mirrors[displaced]' -q --tb=short",
+    "defect": "Ignore the displaced mirror on cancellation.",
+    "expect": "DID NOT RAISE",
+    "plant": {
+      "path": "project/biblios/core.py",
+      "replace": "        return retained + self._retire_copy((partial,), exchanged, displaced)",
+      "with": "        return retained"
+    }
+  },
+  "pytest:project/tests/test_stage_cancellation.py::test_replacement_after_cancellation_preserves_only_authored_mirrors[edit]": {
+    "command": "./bin/test -n 0 'project/tests/test_stage_cancellation.py::test_replacement_after_cancellation_preserves_only_authored_mirrors[edit]' -q --tb=short",
+    "defect": "Credit a cancelled hand edit to the earlier converter based only on the matching rendered text.",
+    "expect": "lost cancelled text",
+    "plant": {
+      "path": "project/biblios/history.py",
+      "replace": "        and stage.entry.mirror_provenance in (\"converted\", \"copy\")\n        and stage.derivation.converter != EDIT_CONVERTER",
+      "with": "        and stage.entry.action == \"publish\""
+    }
+  },
+  "pytest:project/tests/test_stage_cancellation.py::test_replacement_after_cancellation_preserves_only_authored_mirrors[incoming]": {
+    "command": "./bin/test -n 0 'project/tests/test_stage_cancellation.py::test_replacement_after_cancellation_preserves_only_authored_mirrors[incoming]' -q --tb=short",
+    "defect": "Consider only the public mirror when cancelling the incoming output.",
+    "expect": "missing retained copy",
+    "plant": {
+      "path": "project/biblios/core.py",
+      "replace": "self._retire_copy((self.path, partial), planned.mirror_sha256, output)",
+      "with": "self._retire_copy((self.path,), planned.mirror_sha256, output)"
     }
   },
   "pytest:project/tests/test_stage_queries.py::test_refused_first_grant_and_absent_discard_do_not_bootstrap_either_store": {

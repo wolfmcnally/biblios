@@ -56,7 +56,9 @@ Lane = Literal["envelope", "consumer"]
 _FRONT_MATTER = re.compile(r"^---\n(.*?)\n---\n?(.*)$", re.DOTALL)
 _RETAINED = ".retained-"
 _RETENTIONS = "mirror-retained"
-RETENTION_SCHEMA = "biblios.mirror-retained/1"
+# In the first format even a hand edit could carry a recorded digest.
+EARLIER_RETENTION_SCHEMA = "biblios.mirror-retained/1"
+RETENTION_SCHEMA = "biblios.mirror-retained/2"
 
 
 @dataclass(frozen=True, slots=True)

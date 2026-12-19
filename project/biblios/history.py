@@ -862,6 +862,57 @@ def _compact(conn: sqlite3.Connection) -> None:
 _CLAIM = ".excising"
 
 
+def _rendered_copy(store, record, present: str) -> bool:
+    """Require the conversion and provenance of the bytes held for removal."""
+    from biblios.core import _parse_stage
+    from biblios.mirrors import EDIT_CONVERTER, RETENTION_SCHEMA
+
+    entry_id, source = record["entry_id"], record["source_cas_id"]
+    name = record["retained"]
+    if (
+        store is None
+        or present != record.get("mirror_sha256")
+        or present != record.get("recorded_mirror_sha256")
+        or not name.endswith("-" + present)
+        or not store.has_rendering(entry_id, source, present)
+    ):
+        return False
+    if record["schema"] == RETENTION_SCHEMA:
+        return True
+    if record.get("reason") != "cancelled":
+        # Older writers recorded even an edit that reverted to the original
+        # rendering. The first acceptance starts at zero. Each publication
+        # thereafter advances by two. Once there can be intervening edits,
+        # the previous acceptance is gone and the digest cannot prove origin.
+        current = store.record(entry_id)
+        return (
+            current is not None
+            and current.converted
+            and current.converter != EDIT_CONVERTER
+            and current.served_seq in (0, 1, 2)
+        )
+
+    # An earlier cancellation still names the exact stage it undid.
+    row = store.conn.execute(
+        "SELECT stage_sha256, stage_canonical FROM cancellations "
+        "JOIN cancellation_chain USING(stage_sha256) WHERE cancellation_chain.operation_id=?",
+        (record.get("operation_id"),),
+    ).fetchone()
+    if row is None or name != f"{entry_id}.md.retained-cancelled-{row[0]}-{present}":
+        return False
+    try:
+        stage = _parse_stage(bytes(row[1]), row[0])
+    except ConsumerError:
+        return False
+    return (
+        stage.entry.entry_id == entry_id
+        and stage.entry.source_cas_id == source
+        and stage.entry.mirror_sha256 == present
+        and stage.entry.mirror_provenance in ("converted", "copy")
+        and stage.derivation.converter != EDIT_CONVERTER
+    )
+
+
 def _dispose_retained(binding: ShelfBinding, store, entries, contents, pairs) -> tuple[str, ...]:
     """Dispose of the retained mirror files a content selection provably produced, and
     return the names of those kept.
@@ -882,7 +933,7 @@ def _dispose_retained(binding: ShelfBinding, store, entries, contents, pairs) ->
     Coverage is bounded by the current checkpoint provenance: a retained file whose
     entry no longer has a checkpoint naming a selected content is not found, and is
     neither disposed of nor reported. Nothing scans for it."""
-    from biblios.mirrors import RETENTION_SCHEMA, _rename, digest
+    from biblios.mirrors import EARLIER_RETENTION_SCHEMA, RETENTION_SCHEMA, _rename, digest
 
     wanted, kept = set(contents), []
     root = binding.mirror_root.resolve()
@@ -922,7 +973,7 @@ def _dispose_retained(binding: ShelfBinding, store, entries, contents, pairs) ->
                 or not name.startswith(entry_id + ".md.retained-")
                 or record.get("entry_id") != entry_id
                 or record_file.stem != name
-                or record.get("schema") != RETENTION_SCHEMA
+                or record.get("schema") not in (EARLIER_RETENTION_SCHEMA, RETENTION_SCHEMA)
             ):
                 raise ConsumerError(
                     "artifact-outside-domain", stage="history", effect="recovery-required"
@@ -943,14 +994,7 @@ def _dispose_retained(binding: ShelfBinding, store, entries, contents, pairs) ->
                     "artifact-outside-domain", stage="history", effect="recovery-required"
                 )
             present = digest(claim.read_bytes())
-            # An accepted mirror can be a user's edit. Earlier writers recorded its
-            # digest too. Require the exact rendering under this entry and source.
-            if (
-                present == record.get("mirror_sha256") == record.get("recorded_mirror_sha256")
-                and name.endswith("-" + present)
-                and store is not None
-                and store.has_rendering(entry_id, source, present)
-            ):
+            if _rendered_copy(store, record, present):
                 claim.unlink()
                 disposed.append(record_file)
                 continue

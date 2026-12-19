@@ -187,6 +187,103 @@ def _request(bound, entry_id, pending, record, **changes):
     return StageCancellation(**fields)
 
 
+@pytest.mark.parametrize("window", ("incoming", "displaced", "edit"))
+def test_replacement_after_cancellation_preserves_only_authored_mirrors(
+    tmp_path, monkeypatch, window
+):
+    """Cancellation can strand either side of an exchange or label an edit as generated."""
+    from contextlib import closing
+
+    from biblios import cleanup, mirrors, open_shelf
+
+    monkeypatch.setattr(cleanup, "wake", lambda _: None)
+    owner, settings = make_shelf(tmp_path)
+    embedder, signer = HashEmbedder(), _Signer()
+    with owner:
+        entry = owner.add("paper.txt", b"original plum").entry_id
+        assert owner.reconcile(settings, embedder=embedder).accepted
+        path = owner.mirror_path(entry)
+        original = path.read_bytes()
+        if window == "edit":
+            annotated = original + b"\nnotes by hand\n"
+            path.write_bytes(annotated)
+            assert owner.reconcile(settings, entry_ids=(entry,), embedder=embedder).accepted
+        else:
+            owner.update("paper.txt", b"second peach")
+        bound = BoundShelf(owner.local_binding(), owner)
+        pipeline = _pipeline(settings, embedder)
+        rename = mirrors._rename
+
+        def interrupt(source, target, flag):
+            if flag == "swap" and window == "incoming":
+                raise OSError("before the exchange")
+            rename(source, target, flag)
+            if flag == "swap" and window == "displaced":
+                raise OSError("after the exchange")
+
+        with monkeypatch.context() as fault:
+            fault.setattr(mirrors, "_rename", interrupt)
+            _windows(fault, "W3")
+            if window == "edit":
+                result = bound.update_mirror(
+                    pipeline,
+                    entry,
+                    operation_id=str(uuid.uuid4()),
+                    markdown=original.decode(),
+                    expected_sha256=digest(annotated),
+                    authority=signer,
+                )
+            else:
+                result = bound.derive(
+                    pipeline, entry, operation_id=str(uuid.uuid4()), authority=signer
+                )
+        assert result.outcome(entry).code == "publication-failed"
+        (pending,) = pending_stages(bound).stages
+        with closing(DerivedStore(owner.palace_store, read_only=True)) as store:
+            request = _request(bound, entry, pending, store.record(entry))
+
+    with open_shelf(owner.root) as fresh:
+        bound = BoundShelf(fresh.local_binding(), fresh)
+        if window == "displaced":
+            # Interrupt the cancellation after moving the old rendering.
+            save = mirrors._record_retention
+
+            def fail_at_record(target, entry_id, provenance):
+                if target.read_bytes() == original:
+                    raise OSError("interrupted retention")
+                save(target, entry_id, provenance)
+
+            with monkeypatch.context() as fault:
+                fault.setattr(mirrors, "_record_retention", fail_at_record)
+                with pytest.raises(OSError, match="interrupted retention"):
+                    cancel_stage(bound, request, authority=signer)
+        done = cancel_stage(bound, request, authority=signer)
+        assert done.state == "cancelled"
+        assert len(done.retained) == (2 if window == "displaced" else 1), "missing retained copy"
+        signer.completed.add(request.operation_id)
+        replay = cancel_stage(bound, request, authority=signer)
+        assert replay.state == "completed-replay" and replay.retained == done.retained
+        if window == "edit":
+            # Earlier writers also credited these bytes to the original conversion.
+            saved = mirrors.retention_directory(fresh.palace_store, entry) / (
+                done.retained[0] + ".json"
+            )
+            record = json.loads(saved.read_text())
+            assert record["recorded_mirror_sha256"] is None, "credited cancelled edit"
+            record["schema"] = "biblios.mirror-retained/1"
+            record["recorded_mirror_sha256"] = digest(original)
+            saved.write_text(json.dumps(record))
+        fresh.update("paper.txt", b"final apple")
+        assert not fresh.drain_cleanup().pending
+        assert fresh.reconcile(settings, embedder=embedder).accepted
+        assert b"final apple" in path.read_bytes()
+        kept = [file.read_bytes() for file in mirrors.retained_files(path.parent, entry)]
+        if window == "edit":
+            assert sorted(kept) == sorted([original, annotated]), "lost cancelled text"
+        else:
+            assert not kept and not path.with_suffix(".partial").exists(), "stranded rendering"
+
+
 @pytest.mark.parametrize("window", ("W1", "W2", "W3", "W4"))
 def test_each_serving_window_is_cancelled_undoing_only_what_b4_wrote(shelf, monkeypatch, window):
     """Failure mode: a serving stage of an abandoned update has no disposition (finish is

@@ -1870,13 +1870,10 @@ class _Cancellation:
         return answer
 
     def _undo(self, stage: Stage, request: StageCancellation) -> tuple[str, ...]:
-        """C3: undo what B4 itself wrote for this entry; idempotent, so a restart repeats
-        it safely. Returns the name of the file this cancellation retained, if any: the
-        retirement uses a fixed name chosen from the stage's digest and its mirror digest
-        (never the operation, so every request of the chain finds it). After a crash at
-        any point, including between the rename and its provenance record, one keyed
-        lookup finds it and its record is completed."""
+        """C3: undo only what B4 wrote. A retry finds the same retained names
+        even after a crash between a rename and its provenance record."""
         planned = stage.entry
+        retained = ()
         document = self._document(stage)
         if planned.action == "publish":
             # A digest equal to the predecessor's proves nothing about the committed
@@ -1894,7 +1891,7 @@ class _Cancellation:
                 and planned.mirror_sha256 != planned.prior_mirror_sha256
                 and not document["preexisting"]
             ):
-                self._retire_written(planned, request)
+                retained = self._retire_written(planned, request, document["expected_exchange"])
         with transaction(self.derived):
             seq = self.derived.execute(
                 "SELECT served_seq FROM entries WHERE entry_id=?", (self.entry_id,)
@@ -1915,42 +1912,72 @@ class _Cancellation:
                     " AND operation_id IS ? AND role!='removed'",
                     (self.entry_id, planned.source_cas_id, grant[0], grant[1]),
                 )
-        return self._retained_names(planned, request)
+        return retained
 
-    def _retention(self, planned: StageEntry, request: StageCancellation) -> Provenance:
+    def _retire_written(
+        self, planned: StageEntry, request: StageCancellation, exchanged: str | None
+    ) -> tuple[str, ...]:
+        """Retain exactly the planned output and any displaced staging bytes."""
         with self.shelf._mutex:
             revision = self.shelf.revision
-        return Provenance(
+        if planned.mirror_sha256 is None:
+            raise ConsumerError("evidence-invalid", stage="index", effect="recovery-required")
+        output = Provenance(
             self.root,
             "cancelled",
             planned.source_cas_id,
-            planned.mirror_sha256,
+            planned.mirror_sha256 if planned.mirror_provenance in ("converted", "copy") else None,
             request.operation_id,
             revision,
         )
+        partial = self.path.with_suffix(".partial")
+        retained = self._retire_copy((self.path, partial), planned.mirror_sha256, output)
+        if exchanged is None or exchanged == planned.mirror_sha256:
+            return retained
 
-    def _retained_names(self, planned: StageEntry, request: StageCancellation) -> tuple[str, ...]:
+        # After the swap the staging name holds the displaced mirror. Only
+        # attribute it to the prior conversion if the signed digest agrees.
+        prior = self.derived.execute(
+            "SELECT source_cas_id, mirror_sha256 FROM entries WHERE entry_id=? "
+            "AND mirror_sha256=? AND conversion='converted' AND converter!=?",
+            (self.entry_id, planned.prior_mirror_sha256, EDIT_CONVERTER),
+        ).fetchone()
+        source, recorded = prior or (None, None)
+        displaced = replace(
+            output,
+            reason="interrupted-write",
+            source_cas_id=source,
+            recorded_mirror_sha256=recorded,
+        )
+        return retained + self._retire_copy((partial,), exchanged, displaced)
+
+    def _retire_copy(
+        self, paths: tuple[Path, ...], expected: str, provenance: Provenance
+    ) -> tuple[str, ...]:
+        """The stage and digest fix the name across retries and superseding requests."""
         from biblios.mirrors import record_retention_once, retained_path
 
-        if planned.action != "publish" or planned.mirror_sha256 is None:
-            return ()
-        target = retained_path(
-            self.path.parent,
-            self.entry_id,
-            "cancelled-" + self.request.stage_sha256,
-            planned.mirror_sha256,
-        )
+        label = "cancelled-" + self.request.stage_sha256
+        target = retained_path(self.path.parent, self.entry_id, label, expected)
+        for path in paths:
+            try:
+                present = read_mirror(path, self.shelf.mirror_root)
+            except MirrorInvalid as error:
+                raise ConsumerError(
+                    error.code, stage="index", effect="recovery-required"
+                ) from error
+            if present is not None and digest(present) == expected:
+                retire_mirror(path, provenance=provenance, expected=expected, label=label)
+                break
         if target.is_symlink():
             raise ConsumerError("artifact-outside-domain", stage="index")
         if not target.is_file():
             return ()
-        if digest(target.read_bytes()) != planned.mirror_sha256:
-            # Not the bytes this cancellation retired: left exactly as found, unlisted and
-            # unrecorded, and the cancellation does not complete.
+        if digest(target.read_bytes()) != expected:
             raise ConsumerError(
                 "mirror-retention-conflict", stage="index", effect="recovery-required"
             )
-        record_retention_once(target, self.entry_id, self._retention(planned, request))
+        record_retention_once(target, self.entry_id, provenance)
         return (target.name,)
 
     def _predecessor_serves(self, request: StageCancellation, palace: str | None) -> bool:
@@ -2014,20 +2041,6 @@ class _Cancellation:
             raise ConsumerError(
                 "index-identity-mismatch", stage="index", effect="recovery-required"
             ) from error
-
-    def _retire_written(self, planned: StageEntry, request: StageCancellation) -> None:
-        try:
-            present = read_mirror(self.path, self.shelf.mirror_root)
-        except MirrorInvalid:
-            return
-        if present is None or digest(present) != planned.mirror_sha256:
-            return
-        retire_mirror(
-            self.path,
-            provenance=self._retention(planned, request),
-            expected=planned.mirror_sha256,
-            label="cancelled-" + self.request.stage_sha256,
-        )
 
 
 # ---- the core -------------------------------------------------------------------------

@@ -695,6 +695,44 @@ def test_dispose_only_proven_output_from_earlier_temporary_records(tmp_path, mon
         assert owner.verify().unattributed == 2
 
 
+def test_earlier_retention_of_a_restored_edit(tmp_path, monkeypatch):
+    """The last accepted edit can repeat the converter output byte for byte."""
+    from biblios import mirrors
+
+    monkeypatch.setattr(cleanup, "wake", lambda shelf: None)
+    shelf, settings = make_shelf(tmp_path)
+    embedder = HashEmbedder()
+    with shelf:
+        entry = shelf.add("notes.txt", b"first snowfall").entry_id
+        assert shelf.reconcile(settings, embedder=embedder).accepted
+        path = shelf.mirror_path(entry)
+        original = path.read_bytes()
+        for body in (b"notes from the trail", original):
+            path.write_bytes(body)
+            assert shelf.reconcile(settings, entry_ids=(entry,), embedder=embedder).accepted
+        shelf.update("notes.txt", b"new reading")
+        assert shelf.reconcile(settings, embedder=embedder).accepted
+
+        # In an older record the last indexed digest was also used for a hand edit.
+        (copy,) = mirrors.retained_files(shelf.mirror_root, entry)
+        proof = mirrors.retention_directory(shelf.palace_store, entry) / (copy.name + ".json")
+        record = json.loads(proof.read_text())
+        record["schema"] = "biblios.mirror-retained/1"
+        record["recorded_mirror_sha256"] = record["mirror_sha256"]
+        proof.write_text(json.dumps(record))
+
+    with open_shelf(shelf.root) as fresh:
+        assert not fresh.drain_cleanup().pending
+        assert copy.is_file() and copy.read_bytes() == original, "discarded restored edit"
+        # A later generated copy can still be reclaimed with the same publication history.
+        fresh.update("notes.txt", b"third reading")
+        assert fresh.reconcile(settings, embedder=embedder).accepted
+        assert not fresh.drain_cleanup().pending
+        assert mirrors.retained_files(fresh.mirror_root, entry) == [copy]
+        fresh.remove("notes.txt")
+        assert not copy.exists() and not proof.exists()
+
+
 @pytest.mark.parametrize("case", ["accepted", "earlier", "generated"])
 def test_cleanup_distinguishes_indexed_edits_from_renderings(tmp_path, monkeypatch, case):
     """An accepted hand edit can match both saved digests without being a conversion."""
@@ -719,6 +757,7 @@ def test_cleanup_distinguishes_indexed_edits_from_renderings(tmp_path, monkeypat
             assert record["recorded_mirror_sha256"] is None, "credited edit to converter"
         if case == "earlier":
             # Older writers put the last accepted digest here even for an edit.
+            record["schema"] = "biblios.mirror-retained/1"
             record["recorded_mirror_sha256"] = record["mirror_sha256"]
             proof.write_text(json.dumps(record))
         if case == "generated":

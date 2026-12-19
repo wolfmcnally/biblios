@@ -15,6 +15,13 @@ occurrences:
   ref: A crash between a mirror exchange and writing its record left cleanup unable
     to tell a generated file from a displaced edit. Writing a partial rendering directly
     to the exchange name created the same ambiguity before the exchange.
+- date: '2026-12-19'
+  ref: Cancellation left one side of an interrupted exchange unowned. Retain both
+    copies by their staged digests and interrupt the second retirement in the test.
+- date: '2026-12-19'
+  ref: An edit deliberately restoring the exact earlier rendering matched both saved
+    digests and the conversion. An earlier record could lose that edit once the next
+    publication replaced its acceptance.
 ---
 
 An edited file changed after displacement had coverage. An edit accepted before displacement could match both saved digests and still belong to the user. Exercise both orders with new and previously written records. Verify the positive case against the conversion of the same entry and source. Interrupt removal before its directory flush, restore the permitted earlier directory contents and require the next owner to distinguish the copies again.
