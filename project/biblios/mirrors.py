@@ -37,6 +37,8 @@ SEARCHABLE = "searchable"
 PENDING_REINDEX = "pending-reindex"
 PENDING_CONVERSION = "pending-conversion"
 ISOLATED = (
+    "conversion-input-unverified",
+    "conversion-source-mismatch",
     "mirror-missing",
     "mirror-unicode-invalid",
     "mirror-too-large",

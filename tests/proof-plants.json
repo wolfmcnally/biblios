@@ -787,6 +787,16 @@
       "with": "                        pass"
     }
   },
+  "pytest:project/tests/test_import.py::test_an_older_pending_publication_stays_withheld_until_disposition": {
+    "command": "./bin/test -n 0 'project/tests/test_import.py::test_an_older_pending_publication_stays_withheld_until_disposition' -q --tb=short",
+    "defect": "Resume a staged publication without corroborating the earlier conversion.",
+    "expect": "promoted an obsolete conversion",
+    "plant": {
+      "path": "project/biblios/core.py",
+      "replace": "            issue := _source_issue(self.shelf, self.derived, entry, stage, remember=True)",
+      "with": "            issue := None"
+    }
+  },
   "pytest:project/tests/test_import.py::test_grant_retry_cannot_approve_a_reused_path": {
     "command": "./bin/test -n 0 'project/tests/test_import.py::test_grant_retry_cannot_approve_a_reused_path' -q --tb=short",
     "defect": "Forget the request key when a separate permission already exists.",
@@ -817,6 +827,46 @@
       "with": "            with transaction(volatile.conn):\n                volatile.conn.execute(\n                    \"INSERT OR IGNORE INTO curation_requests VALUES (?, ?)\", (key, pending)\n                )"
     }
   },
+  "pytest:project/tests/test_import.py::test_missing_conversion_cannot_clear_an_input_mismatch": {
+    "command": "./bin/test -n 0 'project/tests/test_import.py::test_missing_conversion_cannot_clear_an_input_mismatch' -q --tb=short",
+    "defect": "Admit any generated rendering without a saved conversion or preservation evidence.",
+    "expect": "lost conversion admitted",
+    "plant": {
+      "path": "project/biblios/core.py",
+      "replace": "        return \"conversion-input-unverified\"\n    key, document = saved",
+      "with": "        return None\n    key, document = saved"
+    }
+  },
+  "pytest:project/tests/test_import.py::test_retry_permission_does_not_replace_required_checkpoint_evidence": {
+    "command": "./bin/test -n 0 'project/tests/test_import.py::test_retry_permission_does_not_replace_required_checkpoint_evidence' -q --tb=short",
+    "defect": "Skip checkpoint verification before acting on retry permission.",
+    "expect": "unchecked earlier conversion",
+    "plant": {
+      "path": "project/biblios/core.py",
+      "replace": "            verified = self._verified(entry, document)\n            if isinstance(verified, str):",
+      "with": "            verified = (\"\",)\n            if isinstance(verified, str):"
+    }
+  },
+  "pytest:project/tests/test_import.py::test_upgrade_of_an_opaque_conversion_requires_evidence_for_that_entry": {
+    "command": "./bin/test -n 0 'project/tests/test_import.py::test_upgrade_of_an_opaque_conversion_requires_evidence_for_that_entry' -q --tb=short",
+    "defect": "Allow creation evidence to cover an intervening change to the entry.",
+    "expect": "DID NOT RAISE",
+    "plant": {
+      "path": "project/biblios/core.py",
+      "replace": "            and result.revision_after == current.changed_revision",
+      "with": "            and True"
+    }
+  },
+  "pytest:project/tests/test_import.py::test_upgrade_refuses_reuse_before_an_authorized_conversion": {
+    "command": "./bin/test -n 0 'project/tests/test_import.py::test_upgrade_refuses_reuse_before_an_authorized_conversion' -q --tb=short",
+    "defect": "Reuse the saved conversion during first publication without checking its original input.",
+    "expect": "reused a different input",
+    "plant": {
+      "path": "project/biblios/core.py",
+      "replace": "            issue = _conversion_issue(self.shelf, entry.entry_id, entry.cas_id, document, creation)",
+      "with": "            issue = None"
+    }
+  },
   "pytest:project/tests/test_import.py::test_upgrade_remembers_live_and_consumed_approvals_before_removal": {
     "command": "./bin/test -n 0 'project/tests/test_import.py::test_upgrade_remembers_live_and_consumed_approvals_before_removal' -q --tb=short",
     "defect": "Skip import of explicit first-ingestion keys from the accepted stages.",
@@ -825,6 +875,16 @@
       "path": "project/biblios/derived.py",
       "replace": "            stages(store.conn, \"accepted_stages\", \"canonical\")",
       "with": "            pass"
+    }
+  },
+  "pytest:project/tests/test_import.py::test_upgrade_withholds_wrong_conversions_but_accepts_a_direct_edit": {
+    "command": "./bin/test -n 0 'project/tests/test_import.py::test_upgrade_withholds_wrong_conversions_but_accepts_a_direct_edit' -q --tb=short",
+    "defect": "Ignore the source identified by the original Drawbridge conversion.",
+    "expect": "stale conversion served",
+    "plant": {
+      "path": "project/biblios/core.py",
+      "replace": "        if header[\"content_hash\"] != source:",
+      "with": "        if False:"
     }
   },
   "pytest:project/tests/test_import.py::test_waiting_grant_rechecks_the_original_path": {

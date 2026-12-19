@@ -486,7 +486,7 @@ class _ServingCheck:
     def _verify(self, entry_id: str) -> tuple | str:
         """Steps 1-3 for one entry: the served identity, or the withholding category."""
         from biblios.control import ConsumerError
-        from biblios.core import _parse_stage
+        from biblios.core import _parse_stage, _source_issue
         from biblios.mirrors import MirrorInvalid, digest, read_mirror
 
         if self.store is None:
@@ -505,6 +505,8 @@ class _ServingCheck:
             return "not-accepted"
         if record.served_seq % 2:
             return "commit-in-flight"
+        if issue := _source_issue(self.shelf, self.store, entry, record):
+            return issue
         self._seq[entry_id] = record.served_seq
         row = self.store.conn.execute(
             "SELECT stage_sha256, canonical FROM accepted_stages WHERE entry_id=?", (entry_id,)
@@ -748,6 +750,7 @@ def readable_mirror(shelf: Shelf, entry: Entry) -> tuple[str, str]:
     Searchable and validated pending-reindex bytes are readable; every other state
     refuses with its class. The returned text is exactly the bytes classified.
     """
+    from biblios.core import _source_issue
     from biblios.derived import read_derived
     from biblios.mirrors import (
         PENDING_REINDEX,
@@ -777,6 +780,8 @@ def readable_mirror(shelf: Shelf, entry: Entry) -> tuple[str, str]:
             raise MirrorInvalid("mirror-missing")
         found = sha256(data)
         if found == record.mirror_sha256:
+            if issue := _source_issue(shelf, store, entry, record):
+                raise MirrorInvalid(issue)
             return data.decode("utf-8"), SEARCHABLE
         text = validate_mirror(data)
         refused = record.refused_for(found)

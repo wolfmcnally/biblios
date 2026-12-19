@@ -15,7 +15,7 @@ import json
 import sqlite3
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
-from dataclasses import dataclass, fields
+from dataclasses import dataclass, fields, replace
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -346,6 +346,7 @@ def diagnose(shelf: Shelf) -> tuple[IndexStatus, dict[str, str], dict[str, str]]
     Returns the exact status, the expected index membership (each searchable entry at
     its accepted mirror digest) and the withheld entries with their states.
     """
+    from biblios.core import _conversion_issue, _source_issue
     from biblios.derived import GRANULARITY_NS, read_derived
     from biblios.mirrors import classify, lane_for, retained_index
 
@@ -379,9 +380,24 @@ def diagnose(shelf: Shelf) -> tuple[IndexStatus, dict[str, str], dict[str, str]]
                 retained=tuple(retained.get(entry.entry_id, ())),
                 store=shelf.palace_store,
             )
+            if (
+                state is not None
+                and state.searchable
+                and (issue := _source_issue(shelf, store, entry, record))
+            ):
+                state = replace(state, state=issue)
             mirror = state.state if state is not None else None
             kept = state.retained if state is not None else 0
             current = record is not None and record.source_cas_id == entry.cas_id
+            if store is not None and not current and state is None:
+                # A failed first write can have a saved conversion before any
+                # accepted mirror. A read-only check cannot use a pending grant.
+                for _, saved in store.conversions(entry.entry_id, entry.cas_id):
+                    if "conversion" in saved and (
+                        issue := _conversion_issue(shelf, entry.entry_id, entry.cas_id, saved, None)
+                    ):
+                        mirror = issue
+                        break
             if current and not record.converted:
                 unconverted += 1
                 stage = "unconverted"

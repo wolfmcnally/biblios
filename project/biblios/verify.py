@@ -43,7 +43,9 @@ def verify_shelf(shelf: Shelf) -> VerifyReport:
         if row.stage == "withheld" or row.mirror is None:
             continue
         mirrors[row.entry_id] = row.mirror
-        if row.mirror == PENDING_CONVERSION:
+        if row.mirror in ("conversion-source-mismatch", "conversion-input-unverified"):
+            problems.append(f"saved conversion ({row.mirror}): {row.entry_id}")
+        elif row.mirror == PENDING_CONVERSION:
             problems.append(f"replaced bytes not yet converted: {row.entry_id}")
         elif row.mirror == PENDING_REINDEX:
             problems.append(

@@ -483,19 +483,37 @@ class DerivedStore:
                 found[entry_id] = record
         return found
 
-    def has_rendering(self, entry_id: str, source: str, intended: str) -> bool:
-        """Corroborate a first-write grant with its saved rendering for this source."""
+    def conversions(self, entry_id: str, source: str) -> Iterator[tuple[str, dict]]:
+        """Only this entry's conversions of one version, across saved policies."""
         rows = self.conn.execute(
-            "SELECT document FROM checkpoints WHERE entry_id=? AND source_cas_id=?",
+            "SELECT key, document FROM checkpoints WHERE entry_id=? AND source_cas_id=?",
             (entry_id, source),
         )
-        for (saved,) in rows:
-            document = json.loads(saved)
+        for key, saved in rows:
+            yield key, json.loads(saved)
+
+    def rendering(self, entry_id: str, source: str, intended: str) -> tuple[str, dict] | None:
+        """Find the exact first rendering of these bytes, independently of the live file."""
+        for key, document in self.conversions(entry_id, source):
             if document.get("state") == "complete":
                 data = document["mirror"]["markdown"].encode("utf-8")
                 if hashlib.sha256(data).hexdigest() == intended:
-                    return True
-        return False
+                    return key, document
+        return None
+
+    def has_rendering(self, entry_id: str, source: str, intended: str) -> bool:
+        return self.rendering(entry_id, source, intended) is not None
+
+    def remember_input(self, key: str, document: dict) -> None:
+        """Keep a verified earlier conversion usable after a later metadata change."""
+        if document.get("input_checked") is True:
+            return
+        document["input_checked"] = True
+        with transaction(self.conn):
+            self.conn.execute(
+                "UPDATE checkpoints SET document=? WHERE key=?",
+                (json.dumps(document, sort_keys=True), key),
+            )
 
     def put(self, record: DerivedRecord) -> None:
         """Insert or replace one record; the caller holds the write transaction."""

@@ -308,6 +308,225 @@ def test_indexing_checks_the_approved_entry_before_first_conversion(tmp_path):
         assert not embedder.calls and result.outcome(other).code == "grant-evidence-invalid"
 
 
+def _earlier_inputs(shelf, *entries):
+    """The previous writer saved the same result without pinning the converter read."""
+    import json
+    import sqlite3
+    from contextlib import closing
+
+    with closing(sqlite3.connect(shelf.palace_store / DERIVED_NAME)) as db, db:
+        for entry in entries:
+            (raw,) = db.execute(
+                "SELECT document FROM checkpoints WHERE entry_id=?", (entry,)
+            ).fetchone()
+            document = json.loads(raw)
+            document.pop("input_checked", None)
+            db.execute(
+                "UPDATE checkpoints SET document=? WHERE entry_id=?",
+                (json.dumps(document, sort_keys=True), entry),
+            )
+
+
+def _wrong_input(tmp_path, monkeypatch, *, stop):
+    """Reproduce the released converter receiving a replacement under the original key."""
+    from biblios import core, representation
+
+    shelf, settings = make_shelf(tmp_path)
+    with shelf:
+        entry = shelf.add("a.txt", b"original lilac").entry_id
+        convert = representation.drawbridge_converter(settings)
+
+        def earlier(request):
+            return convert(dataclasses.replace(request, source=b"replacement jasmine"))
+
+        def interrupt(*args):
+            raise OSError("interrupted earlier conversion")
+
+        with monkeypatch.context() as old:
+            old.setattr(representation, "drawbridge_converter", lambda settings: earlier)
+            if stop != "accepted":
+                point = {"converted": "_materialize", "staged": "_serve"}[stop]
+                old.setattr(core._Run, point, interrupt)
+            result = shelf.reconcile(settings, embedder=HashEmbedder())
+        expected = {"converted": "pending", "accepted": "searchable", "staged": "recovery-required"}
+        assert result.outcome(entry).outcome == expected[stop]
+        _earlier_inputs(shelf, entry)
+    return shelf.root, settings, entry
+
+
+def test_upgrade_withholds_wrong_conversions_but_accepts_a_direct_edit(tmp_path, monkeypatch):
+    """A verified index and the right source key can still belong to different inputs."""
+    from biblios import BoundShelf, open_shelf
+    from biblios.search import MirrorUnavailable
+
+    root, settings, entry = _wrong_input(tmp_path, monkeypatch, stop="accepted")
+    with open_shelf(root) as owner:
+        path = owner.mirror_path(entry)
+        original = path.read_bytes()
+        assert b"replacement jasmine" in original and owner.download(entry) == b"original lilac"
+        assert not owner.search("jasmine", embedder=HashEmbedder(), rerank=False).hits, (
+            "stale conversion served"
+        )
+        with pytest.raises(MirrorUnavailable, match="conversion-source-mismatch"):
+            owner.read(entry)
+        bound = BoundShelf(owner.local_binding(), owner)
+        with pytest.raises(ConsumerError, match="donor-not-complete"):
+            bound.donor(entry)
+        assert owner.verify().mirrors[entry] == "conversion-source-mismatch"
+        embedder = HashEmbedder()
+        checked = owner.reconcile(settings, embedder=embedder, sweep=True)
+        assert checked.outcome(entry).outcome == "isolated:conversion-source-mismatch"
+        assert not embedder.calls and path.read_bytes() == original
+
+        # An independent edit keeps the earlier header. Only the converter's
+        # own saved result can supply evidence of its input.
+        path.write_bytes(original.replace(b"replacement jasmine", b"reviewed lilac"))
+        assert owner.read(entry).mirror_state == "pending-reindex"
+        owner.reconcile(settings, embedder=embedder, sweep=True)
+        assert "reviewed lilac" in bound.read(entry).text and owner.verify().ok
+
+
+def test_upgrade_refuses_reuse_before_an_authorized_conversion(tmp_path, monkeypatch):
+    """An interrupted older checkpoint must neither be published nor retried by default."""
+    from biblios import open_shelf
+    from tests.consumer_fixtures import identifier
+
+    root, settings, entry = _wrong_input(tmp_path, monkeypatch, stop="converted")
+    with open_shelf(root) as fresh:
+        embedder = HashEmbedder()
+        report = fresh.verify()
+        assert not report.ok and any("conversion-source-mismatch" in p for p in report.problems)
+        result = fresh.reconcile(settings, embedder=embedder, entry_ids=[entry])
+        assert not fresh.mirror_path(entry).exists(), "reused a different input"
+        assert result.outcome(entry).code == "conversion-source-mismatch"
+        assert not embedder.calls
+        request = dict(entry_ids=(entry,), retry_uncertain=True, operation_id=identifier())
+        fixed = _bring(fresh, settings, embedder, **request)
+        assert fixed.outcome(entry).outcome == "searchable"
+        assert "original lilac" in fresh.read(entry).text
+        calls = len(embedder.calls)
+    with open_shelf(root) as reopened:
+        replay = _bring(reopened, settings, embedder, **request)
+        assert (
+            replay.replayed and replay.accepted == fixed.accepted and len(embedder.calls) == calls
+        )
+
+
+def test_retry_permission_does_not_replace_required_checkpoint_evidence(tmp_path, monkeypatch):
+    """A request to convert again must still respect the caller's original evidence rules."""
+    from biblios import open_shelf
+    from tests.test_core import _Holding
+
+    root, settings, entry = _wrong_input(tmp_path, monkeypatch, stop="converted")
+    with open_shelf(root) as owner:
+        authority = _Holding()
+        embedder = HashEmbedder()
+        result = _bring(
+            owner, settings, embedder, authority=authority, entry_ids=(entry,), retry_uncertain=True
+        )
+        assert result.outcome(entry).code == "checkpoint-unsealed", "unchecked earlier conversion"
+        assert not authority.sealed and not embedder.calls and not owner.mirror_path(entry).exists()
+
+
+def test_an_older_pending_publication_stays_withheld_until_disposition(tmp_path, monkeypatch):
+    """An earlier writer could already have staged rows from the wrong source."""
+    from biblios import BoundShelf, discard_stage, open_shelf, pending_stages
+
+    root, settings, entry = _wrong_input(tmp_path, monkeypatch, stop="staged")
+    with open_shelf(root) as fresh:
+        bound = BoundShelf(fresh.local_binding(), fresh)
+        (before,) = pending_stages(bound).stages
+        assert not before.serving
+        embedder = HashEmbedder()
+        held = _bring(fresh, settings, embedder, entry_ids=(entry,), retry_uncertain=True)
+        assert not held.accepted and not embedder.calls, "promoted an obsolete conversion"
+        assert held.outcome(entry).code == "conversion-source-mismatch"
+        assert held.outcome(entry).stage_sha256 == before.stage_sha256
+        assert pending_stages(bound).stages == (before,)
+        assert discard_stage(bound, entry, before.stage_sha256)
+        fixed = _bring(fresh, settings, embedder, entry_ids=(entry,), retry_uncertain=True)
+        assert fixed.outcome(entry).outcome == "searchable"
+        assert "original lilac" in fresh.read(entry).text
+
+
+def test_missing_conversion_cannot_clear_an_input_mismatch(tmp_path, monkeypatch):
+    """Losing a saved conversion must not make otherwise withheld rows readable."""
+    import sqlite3
+    from contextlib import closing
+
+    from biblios import open_shelf
+    from biblios.search import MirrorUnavailable
+
+    root, _, entry = _wrong_input(tmp_path, monkeypatch, stop="accepted")
+    with closing(sqlite3.connect(root / "palace" / DERIVED_NAME)) as db, db:
+        assert db.execute("DELETE FROM checkpoints WHERE entry_id=?", (entry,)).rowcount == 1
+    with open_shelf(root) as fresh:
+        assert fresh.download(entry) == b"original lilac"
+        assert not fresh.search("jasmine", embedder=HashEmbedder(), rerank=False).hits, (
+            "lost conversion admitted"
+        )
+        with pytest.raises(MirrorUnavailable, match="conversion-input-unverified"):
+            fresh.read(entry)
+
+
+def test_upgrade_of_an_opaque_conversion_requires_evidence_for_that_entry(tmp_path, monkeypatch):
+    """An old custom result cannot testify which of several versions was converted."""
+    from biblios import cleanup
+    from tests.consumer_fixtures import consumer_fixture, identifier, lane_pipeline
+
+    monkeypatch.setattr(cleanup, "wake", lambda shelf: None)
+    fixture = consumer_fixture(tmp_path)
+    try:
+        bound = fixture.bound
+        calls = []
+        pipeline = lane_pipeline(fixture, calls)
+        original = b"original lilac"
+        one = bound.curate(fixture.request("one.txt", original)).mutation.affected_entry_ids[0]
+        two = bound.curate(fixture.request("two.txt", b"stable iris")).mutation.affected_entry_ids[
+            0
+        ]
+        shelf = bound._shelf
+        convert = pipeline.converter
+
+        def earlier(request):
+            shelf.update("one.txt", b"replacement jasmine")
+            answer = convert(dataclasses.replace(request, source=b"replacement jasmine"))
+            shelf.update("one.txt", original)
+            return answer
+
+        with monkeypatch.context() as old:
+            old.setattr(pipeline, "converter", earlier)
+            assert bound.derive(pipeline, one, operation_id=identifier()).accepted
+        assert bound.derive(pipeline, two, operation_id=identifier()).accepted
+        _earlier_inputs(shelf, one, two)
+        fresh = fixture.reopen()
+        assert "stable iris" in fresh.read(two).text
+        assert fresh.derive(pipeline, two, operation_id=identifier()).outcome(two).outcome == (
+            "searchable"
+        )
+        fresh._shelf.set_tags("two.txt", ("kept",))
+        assert "stable iris" in fresh.read(two).text
+        assert fresh.download(one) == original
+        path = shelf.mirror_path(one)
+        wrong = path.read_bytes()
+        assert b"replacement jasmine" in wrong
+        with pytest.raises(ConsumerError, match="conversion-input-unverified"):
+            fresh.read(one)
+        assert not fresh.derive(pipeline, one, operation_id=identifier()).accepted
+        assert path.read_bytes() == wrong
+        request = dict(
+            operation_id=identifier(),
+            markdown="# Reviewed\n\noriginal lilac\n",
+            expected_sha256=hashlib.sha256(wrong).hexdigest(),
+        )
+        fixed = fresh.update_mirror(pipeline, one, **request)
+        assert fixed.accepted and "original lilac" in fresh.read(one).text
+        assert fresh.update_mirror(pipeline, one, **request).replayed
+        assert calls == [b"replacement jasmine", b"stable iris"]
+    finally:
+        fixture.close()
+
+
 def test_a_file_at_the_path_is_never_granted_a_first_mirror(legacy):
     shelf, settings, ids = legacy
     shelf.reconcile(settings, embedder=HashEmbedder())
