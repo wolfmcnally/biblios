@@ -32,7 +32,13 @@ from pathlib import Path
 
 from castle.namespace import MutationResult, canonical_bytes
 
-from biblios.control import ConsumerError, read_database, sync_directory, write_database
+from biblios.control import (
+    ConsumerError,
+    read_database,
+    sync_descriptor,
+    sync_directory,
+    write_database,
+)
 
 SCHEMA_VERSION = 1
 DERIVED_NAME = "biblios.sqlite"
@@ -47,7 +53,7 @@ def mark_accepted_ever(palace_root: Path) -> None:
     marker = palace_root / ACCEPTED_MARKER
     descriptor = os.open(marker, os.O_RDONLY | os.O_CREAT | os.O_NOFOLLOW, 0o644)
     try:
-        os.fsync(descriptor)
+        sync_descriptor(descriptor)
     finally:
         os.close(descriptor)
     sync_directory(palace_root)

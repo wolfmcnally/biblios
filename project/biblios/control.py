@@ -10,6 +10,7 @@ import json
 import math
 import os
 import sqlite3
+import sys
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -245,19 +246,29 @@ def write_database(path: Path, *, timeout: float = 5.0) -> sqlite3.Connection:
     return connection
 
 
+def sync_descriptor(descriptor: int) -> None:
+    """On macOS the full flush includes fsync and drains the device cache."""
+    if sys.platform == "darwin":
+        import fcntl
+
+        fcntl.fcntl(descriptor, fcntl.F_FULLFSYNC)
+    else:
+        os.fsync(descriptor)
+
+
 def stage_text(path: Path, text: str) -> None:
     """Flush staged text before the caller publishes its final name."""
     with path.open("x", encoding="utf-8") as stream:
         stream.write(text)
         stream.flush()
-        os.fsync(stream.fileno())
+        sync_descriptor(stream.fileno())
 
 
 def sync_directory(directory: Path) -> None:
     """Persist a rename or unlink before allowing its recovery record to disappear."""
     descriptor = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
     try:
-        os.fsync(descriptor)
+        sync_descriptor(descriptor)
     finally:
         os.close(descriptor)
 
@@ -290,7 +301,7 @@ def save_checkpoint(
             else:
                 stream.write(payload)
             stream.flush()
-            os.fsync(stream.fileno())
+            sync_descriptor(stream.fileno())
         os.replace(temporary, file)
         sync_directory(file.parent)
     except Exception as error:

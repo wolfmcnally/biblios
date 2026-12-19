@@ -599,6 +599,66 @@
       "with": "            effect=\"none\","
     }
   },
+  "pytest:project/tests/test_concurrency.py::test_a_definite_throttle_requeues_its_entry_and_stops_all_fresh_work[overlapped]": {
+    "command": "./bin/test -n 0 'project/tests/test_concurrency.py::test_a_definite_throttle_requeues_its_entry_and_stops_all_fresh_work[overlapped]' -q --tb=short",
+    "defect": "Report a definite provider throttle as uncertain.",
+    "expect": "definite throttle lost",
+    "plant": {
+      "path": "project/biblios/core.py",
+      "replace": "            effect=\"none\" if outcome.definite else \"uncertain\",",
+      "with": "            effect=\"uncertain\","
+    }
+  },
+  "pytest:project/tests/test_concurrency.py::test_a_definite_throttle_requeues_its_entry_and_stops_all_fresh_work[serial]": {
+    "command": "./bin/test -n 0 'project/tests/test_concurrency.py::test_a_definite_throttle_requeues_its_entry_and_stops_all_fresh_work[serial]' -q --tb=short",
+    "defect": "Report a definite provider throttle as uncertain.",
+    "expect": "definite throttle lost",
+    "plant": {
+      "path": "project/biblios/core.py",
+      "replace": "            effect=\"none\" if outcome.definite else \"uncertain\",",
+      "with": "            effect=\"uncertain\","
+    }
+  },
+  "pytest:project/tests/test_concurrency.py::test_a_malformed_answer_beside_a_throttle_is_contained[malformed-first]": {
+    "command": "./bin/test -n 0 'project/tests/test_concurrency.py::test_a_malformed_answer_beside_a_throttle_is_contained[malformed-first]' -q --tb=short",
+    "defect": "Treat every mixed failure as definitely unperformed.",
+    "expect": "malformed response hidden by throttle",
+    "plant": {
+      "path": "project/biblios/core.py",
+      "replace": "            effect=\"none\" if outcome.definite else \"uncertain\",",
+      "with": "            effect=\"none\","
+    }
+  },
+  "pytest:project/tests/test_concurrency.py::test_a_malformed_answer_beside_a_throttle_is_contained[throttle-first]": {
+    "command": "./bin/test -n 0 'project/tests/test_concurrency.py::test_a_malformed_answer_beside_a_throttle_is_contained[throttle-first]' -q --tb=short",
+    "defect": "Treat every mixed failure as definitely unperformed.",
+    "expect": "malformed response hidden by throttle",
+    "plant": {
+      "path": "project/biblios/core.py",
+      "replace": "            effect=\"none\" if outcome.definite else \"uncertain\",",
+      "with": "            effect=\"none\","
+    }
+  },
+  "pytest:project/tests/test_concurrency.py::test_each_entry_is_classified_once_after_its_slices_drain[throttle-first]": {
+    "command": "./bin/test -n 0 'project/tests/test_concurrency.py::test_each_entry_is_classified_once_after_its_slices_drain[throttle-first]' -q --tb=short",
+    "defect": "Discard failures after the first slice when classifying an entry.",
+    "expect": "mixed provider failures misclassified",
+    "plant": {
+      "path": "project/biblios/core.py",
+      "replace": "        outcome = provider_outcome(failures, stopped_by_throttle=stopped)",
+      "with": "        outcome = provider_outcome(failures[:1], stopped_by_throttle=stopped)"
+    }
+  },
+  "pytest:project/tests/test_concurrency.py::test_each_entry_is_classified_once_after_its_slices_drain[timeout-first]": {
+    "command": "./bin/test -n 0 'project/tests/test_concurrency.py::test_each_entry_is_classified_once_after_its_slices_drain[timeout-first]' -q --tb=short",
+    "defect": "Discard failures after the first slice when classifying an entry.",
+    "expect": "mixed provider failures misclassified",
+    "plant": {
+      "path": "project/biblios/core.py",
+      "replace": "        outcome = provider_outcome(failures, stopped_by_throttle=stopped)",
+      "with": "        outcome = provider_outcome(failures[:1], stopped_by_throttle=stopped)"
+    }
+  },
   "pytest:project/tests/test_concurrency.py::test_outcomes_keep_entry_order_when_a_later_entry_settles_first": {
     "defect": "Count a refused caller intent as covered by full discovery.",
     "expect": "a refused entry was counted as covered",
@@ -606,6 +666,16 @@
       "path": "project/biblios/core.py",
       "replace": "if self.request.entry_ids is not None or refused:",
       "with": "if self.request.entry_ids is not None:"
+    }
+  },
+  "pytest:project/tests/test_concurrency.py::test_pooled_calls_carry_the_callers_context_and_count_only_their_own_usage": {
+    "command": "./bin/test -n 0 'project/tests/test_concurrency.py::test_pooled_calls_carry_the_callers_context_and_count_only_their_own_usage' -q --tb=short",
+    "defect": "Drop the finite caller deadline from provider scope.",
+    "expect": "provider lost caller context",
+    "plant": {
+      "path": "project/biblios/core.py",
+      "replace": "                deadline=deadline if deadline is not None and math.isfinite(deadline) else None,",
+      "with": "                deadline=None,"
     }
   },
   "pytest:project/tests/test_config.py::test_bedrock_model_choice_survives_composition_and_palace_refusals": {
@@ -865,6 +935,16 @@
       "path": "project/biblios/core.py",
       "replace": "        conn.set_authorizer(_keep_durability)",
       "with": "        conn.set_authorizer(None)"
+    }
+  },
+  "pytest:project/tests/test_core.py::test_reader_checkpoint_requires_the_device_flush": {
+    "command": "./bin/test -n 0 'project/tests/test_core.py::test_reader_checkpoint_requires_the_device_flush' -q --tb=short",
+    "defect": "Rely on filesystem sync even when macOS requires a device flush.",
+    "expect": "DID NOT RAISE",
+    "plant": {
+      "path": "project/biblios/control.py",
+      "replace": "        fcntl.fcntl(descriptor, fcntl.F_FULLFSYNC)",
+      "with": "        os.fsync(descriptor)"
     }
   },
   "pytest:project/tests/test_core.py::test_reader_settlement_reports_only_durable_progress": {
@@ -1763,7 +1843,7 @@
     }
   },
   "pytest:project/tests/test_tables.py::test_competing_row_versions_have_a_single_winner": {
-    "command": "./bin/test -n 0 'project/tests/test_tables.py::test_competing_row_versions_have_a_single_winner' -q",
+    "command": "./bin/test -n 0 'project/tests/test_tables.py::test_competing_row_versions_have_a_single_winner' -q --tb=short",
     "defect": "Ignore the snapshot-bound continuation across a concurrent update.",
     "expect": "an old continuation or competing write survived the commit",
     "plant": {
@@ -1923,7 +2003,7 @@
     }
   },
   "pytest:project/tests/test_tables.py::test_worker_does_not_publish_a_deleted_row": {
-    "command": "./bin/test -n 0 'project/tests/test_tables.py::test_worker_does_not_publish_a_deleted_row' -q",
+    "command": "./bin/test -n 0 'project/tests/test_tables.py::test_worker_does_not_publish_a_deleted_row' -q --tb=short",
     "defect": "Allow the paused embedder to dispatch again after deletion.",
     "expect": "late work revived a deleted row",
     "plant": {

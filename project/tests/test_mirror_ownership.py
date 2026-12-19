@@ -642,13 +642,15 @@ def test_an_index_write_must_be_read_back_before_acceptance(seeded, monkeypatch)
 def test_a_visible_first_mirror_is_not_proof_of_a_directory_flush(seeded, monkeypatch):
     import os
 
+    from biblios import control
+
     fixture, pipeline, _, calls = seeded
     bound = fixture.bound
     entry = bound.curate(
         fixture.request("fresh.txt", b"First version.")
     ).mutation.affected_entry_ids[0]
     path = bound._shelf.mirror_path(entry)
-    sync = os.fsync
+    sync = control.sync_descriptor
 
     def fail(fd):
         if path.is_file() and os.path.samestat(path.parent.stat(), os.fstat(fd)):
@@ -656,7 +658,7 @@ def test_a_visible_first_mirror_is_not_proof_of_a_directory_flush(seeded, monkey
         sync(fd)
 
     with monkeypatch.context() as fault:
-        fault.setattr(os, "fsync", fail)
+        fault.setattr(control, "sync_descriptor", fail)
         first = bound.derive(pipeline, entry, operation_id=identifier())
         assert path.is_file() and not first.accepted
         before = len(calls), len(pipeline.embedder.calls)
@@ -757,30 +759,41 @@ def test_a_lost_acceptance_commit_reply_uses_the_saved_outcome(seeded, monkeypat
 def test_mirror_recovery_retries_directory_flushes_before_acceptance(seeded, monkeypatch):
     import os
 
+    from biblios import control
     from biblios.mirrors import retention_directory
 
     fixture, pipeline, entry, _ = seeded
     current = fixture.bound
     path = current._shelf.mirror_path(entry)
     records = retention_directory(fixture.binding.palace_root, entry)
-    sync = os.fsync
+    sync = control.sync_descriptor
+    partial = path.with_suffix(".partial")
 
     def fail(fd):
         if directory.is_dir() and os.path.samestat(directory.stat(), os.fstat(fd)):
-            raise OSError("unsynced mirror publication")
+            if not after_move or not partial.exists():
+                raise OSError("unsynced mirror publication")
         sync(fd)
 
-    for directory in (path.parent, records, records.parent):
+    # Retention records precede the move. Also interrupt the last directory
+    # flush when no partial remains to force a second retention attempt.
+    for directory, after_move in (
+        (path.parent, False),
+        (records, False),
+        (records.parent, False),
+        (path.parent, True),
+    ):
         old = path.read_bytes()
-        new = _edited(f"Replacing the {directory.name} copy.")
+        new = _edited(f"Replacing the {directory.name} copy after_move={after_move}.")
         with monkeypatch.context() as fault:
-            fault.setattr(os, "fsync", fail)
+            fault.setattr(control, "sync_descriptor", fail)
             first = current.update_mirror(
                 pipeline, entry, operation_id=identifier(), markdown=new, expected_sha256=_sha(old)
             )
             assert first.outcome(entry).outcome == "recovery-required", (
                 "acknowledged a mirror without a directory flush"
             )
+            assert partial.exists() != after_move
             current = fixture.reopen()
             calls = len(pipeline.embedder.calls)
             retry = current.derive(pipeline, entry, operation_id=identifier())

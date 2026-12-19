@@ -29,14 +29,14 @@ PROVIDER_THREAD = "biblios-provider"
 class _Declared(HashEmbedder):
     """A provider that declares it is safe from ``capability`` threads. It records the
     most calls it had outstanding at once and the threads it ran on; with ``meet`` it
-    holds each call until that many are outstanding, so overlap is forced, not hoped for.
+    waits for the first full group to enter together, so overlap is forced.
     ``fail`` names inputs whose call raises."""
 
     def __init__(self, capability: int, meet: int = 1, fail: str | None = None) -> None:
         super().__init__()
         self.max_concurrency = capability
         self.lock = threading.Lock()
-        self.barrier = threading.Barrier(meet, timeout=2) if meet > 1 else None
+        self.barrier = threading.Barrier(meet) if meet > 1 else None
         self.outstanding = self.most = 0
         self.threads: set[int] = set()
         self.fail = fail
@@ -46,13 +46,12 @@ class _Declared(HashEmbedder):
             self.outstanding += 1
             self.most = max(self.most, self.outstanding)
             self.threads.add(threading.get_ident())
+            barrier = self.barrier
+            if barrier and self.outstanding == barrier.parties:
+                self.barrier = None  # Later groups may be short.
         try:
-            if self.barrier is not None:
-                try:
-                    self.barrier.wait()
-                except threading.BrokenBarrierError:
-                    pass  # the last group may be short
-            time.sleep(0.01)
+            if barrier:
+                barrier.wait()
             with self.lock:
                 vectors = super().embed(texts)
             if self.fail is not None and any(self.fail in text for text in texts):
@@ -364,6 +363,43 @@ def _poison(value: float):
     return rewrite
 
 
+def _clock(monkeypatch):
+    now = [1.0]
+    monkeypatch.setattr(time, "monotonic", lambda: now[0])
+    return now
+
+
+def _order_replies(monkeypatch, width, first, count=1):
+    """Start every slice together. Let the second group answer only once the first
+    group's futures are complete and observable by the real dispatcher."""
+    from concurrent.futures import ThreadPoolExecutor
+
+    started = threading.Barrier(width)
+    finished = threading.Condition()
+    completed = 0
+
+    def observe(future):
+        nonlocal completed
+        if first(future.exception()):
+            with finished:
+                completed += 1
+                finished.notify_all()
+
+    class ObservedPool(ThreadPoolExecutor):
+        def submit(self, *args, **kwargs):
+            future = super().submit(*args, **kwargs)
+            future.add_done_callback(observe)
+            return future
+
+    def follow():
+        started.wait()
+        with finished:
+            finished.wait_for(lambda: completed >= count)
+
+    monkeypatch.setattr("biblios.core.ThreadPoolExecutor", ObservedPool)
+    return started.wait, follow
+
+
 def _raises(error: BaseException, before=lambda: None):
     def rule() -> None:
         before()
@@ -373,7 +409,9 @@ def _raises(error: BaseException, before=lambda: None):
 
 
 @pytest.mark.parametrize("capability", [1, 2], ids=["serial", "overlapped"])
-def test_a_definite_throttle_requeues_its_entry_and_stops_all_fresh_work(tmp_path, capability):
+def test_a_definite_throttle_requeues_its_entry_and_stops_all_fresh_work(
+    tmp_path, capability, monkeypatch
+):
     """Failure mode: a throttle that provably performed nothing still charges the entry
     as uncertain; the call keeps sending slices or visiting entries after the throttle
     is observable (here while the head's earlier slice is still outstanding); the
@@ -392,11 +430,13 @@ def test_a_definite_throttle_requeues_its_entry_and_stops_all_fresh_work(tmp_pat
         first = _run(shelf, settings, _Scripted(capability), caller, bound=4)
         caller.head.update(item.stage_sha256 for item in first.accepted)
         before = entry_status(bound, b).accepted_stage_sha256
-        thrown = threading.Event()
-        rules = {"b-s24": _raises(_throttle(hint=30.0), thrown.set)}
+        _clock(monkeypatch)
+        throttle = _throttle(hint=30.0)
+        rules = {"b-s24": _raises(throttle)}
         if capability > 1:
             # The head's first slice is still outstanding when the throttle lands.
-            rules["b-s05"] = lambda: (thrown.wait(2), time.sleep(0.05))
+            leading, following = _order_replies(monkeypatch, 2, lambda error: error is throttle)
+            rules = {"b-s24": _raises(throttle, leading), "b-s05": following}
         embedder = _Scripted(capability, rules)
         operation = str(uuid.uuid4())
         reembed = (b, c)
@@ -404,7 +444,7 @@ def test_a_definite_throttle_requeues_its_entry_and_stops_all_fresh_work(tmp_pat
             shelf, settings, embedder, caller, bound=4, operation=operation, reembed=reembed
         )
         outcomes = {item.entry_id: (item.outcome, item.code) for item in result.entries}
-        assert outcomes.pop(b) == ("pending", "provider-throttled")
+        assert outcomes.pop(b) == ("pending", "provider-throttled"), "definite throttle lost"
         # Serial: no further entry is visited. Overlapped: c is either never admitted or
         # admitted and stopped, depending on when the throttle lands; never submitted.
         assert outcomes in ({}, {c: ("pending", "provider-throttled")})
@@ -459,7 +499,9 @@ def test_a_definite_throttle_requeues_its_entry_and_stops_all_fresh_work(tmp_pat
 
 
 @pytest.mark.parametrize("throttle_first", [True, False], ids=["throttle-first", "timeout-first"])
-def test_each_entry_is_classified_once_after_its_slices_drain(tmp_path, throttle_first):
+def test_each_entry_is_classified_once_after_its_slices_drain(
+    tmp_path, throttle_first, monkeypatch
+):
     """Failure mode: the first failure to complete decides the entry, so a definite
     throttle hides another slice's timeout (or the reverse) depending on timing; a
     throttle and a genuine failure in one call are conflated; or a sibling whose slices
@@ -476,29 +518,19 @@ def test_each_entry_is_classified_once_after_its_slices_drain(tmp_path, throttle
         attempts=1,
         stop="not-retryable",
     )
-    barrier = threading.Barrier(7, timeout=2)
-    first = threading.Event()
-
-    def leading() -> None:
-        barrier.wait()
-        first.set()
-
-    def following() -> None:
-        barrier.wait()
-        first.wait(2)
-        time.sleep(0.05)
-
     throttle = _throttle()
+    first = throttle if throttle_first else timeout
+    leading, following = _order_replies(monkeypatch, 7, lambda error: error is first)
     rules = {
         "m-s03": _raises(throttle, leading if throttle_first else following),
         "m-s18": _raises(timeout, following if throttle_first else leading),
-        "n-s01": _raises(RuntimeError("provider failed"), barrier.wait),
-        "o-s01": _raises(_throttle(), barrier.wait),
-        "p-s01": barrier.wait,
+        "n-s01": _raises(RuntimeError("provider failed"), leading),
+        "o-s01": _raises(_throttle(), leading),
+        "p-s01": leading,
         # A definite throttle on the first slice closes q before its second slice is
         # taken; the second slice's invalid answer must still make q uncertain.
-        "q-s03": _raises(_throttle(), barrier.wait),
-        "q-s18": lambda: (barrier.wait(), _poison(math.nan))[1],
+        "q-s03": _raises(_throttle(), leading),
+        "q-s18": lambda: (leading(), _poison(math.nan))[1],
     }
     shelf, settings = make_shelf(tmp_path)
     caller = _Owner()
@@ -517,7 +549,7 @@ def test_each_entry_is_classified_once_after_its_slices_drain(tmp_path, throttle
         ids["o"]: ("pending", "provider-throttled"),
         ids["p"]: ("searchable", None),
         ids["q"]: ("uncertain", "provider-throttled"),
-    }
+    }, "mixed provider failures misclassified"
     assert result.outcome(ids["m"]).cause.__cause__ is throttle  # slice order, not timing
     q_second = sum(len(call) for call in embedder.started if any("q-s18" in t for t in call))
     local = result.local
@@ -543,23 +575,19 @@ def test_a_providers_own_consumer_error_stays_an_uncertain_callback_failure(shel
 
 
 @pytest.mark.parametrize("throttle_first", [True, False], ids=["throttle-first", "malformed-first"])
-def test_a_malformed_answer_beside_a_throttle_is_contained(tmp_path, throttle_first):
+def test_a_malformed_answer_beside_a_throttle_is_contained(tmp_path, throttle_first, monkeypatch):
     """Failure mode: an answer of the wrong shape (none at all, or a component that is
     not a number) raises out of the whole call instead of failing its entry, whether
     it is taken in order or drained after a throttle closed the entry; or it hides the
     throttle, is published, or escapes the accounting."""
-    barrier = threading.Barrier(8, timeout=2)
-
-    def throttling() -> None:
-        barrier.wait()
-        if not throttle_first:
-            time.sleep(0.1)
+    leading, following = _order_replies(
+        monkeypatch, 8, lambda error: (error is not None) == throttle_first, count=4
+    )
+    throttling, answering = (leading, following) if throttle_first else (following, leading)
 
     def malformed(rewrite):
         def rule():
-            barrier.wait()
-            if throttle_first:
-                time.sleep(0.1)
+            answering()
             return rewrite
 
         return rule
@@ -587,7 +615,7 @@ def test_a_malformed_answer_beside_a_throttle_is_contained(tmp_path, throttle_fi
         result = _run(shelf, settings, embedder, caller, bound=8)
     assert {item.entry_id: (item.outcome, item.code) for item in result.entries} == {
         entry_id: ("uncertain", "provider-throttled") for entry_id in ids
-    }
+    }, "malformed response hidden by throttle"
     assert len(result.entries) == 4 and result.accepted == ()
     malformed_inputs = sum(
         len(call)
@@ -690,7 +718,9 @@ def test_answers_that_never_reach_a_persisted_stage_are_counted_discarded(
         assert (result.local.answers_discarded, result.local.inputs_discarded) == (0, 0)
 
 
-def test_pooled_calls_carry_the_callers_context_and_count_only_their_own_usage(tmp_path):
+def test_pooled_calls_carry_the_callers_context_and_count_only_their_own_usage(
+    tmp_path, monkeypatch
+):
     """Failure mode: a pooled provider call loses the caller's context (Palace's usage
     collector, call scope, or the caller's own variables); one copied context is entered
     by two calls; or two simultaneous calls count each other's physical requests, or an
@@ -702,7 +732,7 @@ def test_pooled_calls_carry_the_callers_context_and_count_only_their_own_usage(t
 
     mark: contextvars.ContextVar[str | None] = contextvars.ContextVar("mark", default=None)
     entered: contextvars.ContextVar[bool] = contextvars.ContextVar("entered", default=False)
-    meet = threading.Barrier(2, timeout=2)
+    meet = threading.Barrier(2)
 
     class _Recording(_Scripted):
         def __init__(self) -> None:
@@ -744,7 +774,8 @@ def test_pooled_calls_carry_the_callers_context_and_count_only_their_own_usage(t
                 )
             results[name] = (result, embedder, outer.summary())
 
-    deadline = time.monotonic() + 120
+    _clock(monkeypatch)
+    deadline = 2.0
     threads = [
         threading.Thread(target=run, args=("x", 3, deadline)),
         threading.Thread(target=run, args=("y", 2, deadline + 1)),
@@ -752,11 +783,11 @@ def test_pooled_calls_carry_the_callers_context_and_count_only_their_own_usage(t
     for thread in threads:
         thread.start()
     for thread in threads:
-        thread.join(30)
+        thread.join()
     for name, entries, own in (("x", 3, deadline), ("y", 2, deadline + 1)):
         result, embedder, outer = results[name]
         assert {item.outcome for item in result.entries} == {"searchable"}
-        assert embedder.seen == [(name, own, False)] * entries
+        assert embedder.seen == [(name, own, False)] * entries, "provider lost caller context"
         usage = result.local.usage
         assert (usage.requests, usage.failed_requests, usage.throttled_requests) == (
             2 * entries,
@@ -771,17 +802,24 @@ def test_pooled_calls_carry_the_callers_context_and_count_only_their_own_usage(t
 @pytest.mark.parametrize(
     ("delivery", "outcome"), [("not-sent", "pending"), ("unknown", "uncertain")]
 )
-def test_a_deadline_reached_during_an_outstanding_call_waits_for_it(tmp_path, delivery, outcome):
+def test_a_deadline_reached_during_an_outstanding_call_waits_for_it(
+    tmp_path, delivery, outcome, monkeypatch
+):
     """Failure mode: the call returns, or reports, while a provider call it made is still
     running; or a provider stopped by the deadline is charged as uncertain when nothing
     was sent, or as definite when an earlier attempt may have been processed."""
     from palace.index import ProviderCallError
+    from palace.index.pacing import WaitInterrupted, check_scope
 
+    deadline = 2.0
     finished: list[float] = []
 
     def late() -> None:
         assert time.monotonic() < deadline, "the provider call started after the deadline"
-        time.sleep(max(0.0, deadline - time.monotonic()) + 0.1)
+        check_scope(clock=time.monotonic)
+        clock[0] = deadline + 1
+        with pytest.raises(WaitInterrupted, match="deadline"):
+            check_scope(clock=time.monotonic)
         finished.append(time.monotonic())
 
     stopped = ProviderCallError(
@@ -806,8 +844,7 @@ def test_a_deadline_reached_during_an_outstanding_call_waits_for_it(tmp_path, de
         )
         caller = _Owner()
         with caller.owner:
-            # Start the deadline for the operation itself, after all fixture writes.
-            deadline = time.monotonic() + 2.5
+            clock = _clock(monkeypatch)
             result = bring_current(
                 BoundShelf(shelf.local_binding(), shelf),
                 BringCurrentRequest(str(uuid.uuid4()), None),

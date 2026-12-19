@@ -350,6 +350,8 @@ An interrupted cutover leaves the library's pending disposition marker and actua
 
 ## Storage and release limits
 
+Publishing staged files and acknowledging directory changes require successful file and directory syncs. On macOS, Biblios uses `F_FULLFSYNC` for its own file descriptors to flush the filesystem and drain the device cache. A failed request is a storage error. Castle and Palace also write data directly. Their journal, file and directory syncs must be durable on every device that holds part of the shelf.
+
 The local writer requests and checks SQLite `synchronous=EXTRA` and `fullfsync=ON` before cleanup, derived state and index writes. It syncs the index directory after compaction and orders managed unlinks before cleanup acknowledgment. A failed flush can leave visible files. Retry the original operation after restoring storage, even if those files look complete.
 
 These settings cannot prove that a filesystem or device honors a flush. Qualify each destination with disposable data on its actual mount, filesystem, SQLite build and storage controller. Verify cross-process lock exclusion, atomic rename and file and directory sync under restart. Interrupt before submission, during preparation, immediately after retirement, during disposal and after completion before acknowledgment. After remount, check authoritative outcomes, one revision, unchanged independent entries, absence from reads, search and managed storage, and exact retries. Repeat with an injected sync failure and loss of power in a disposable environment. A process exit alone cannot establish durability under power loss. A changed mount or storage backend needs its own evidence.

@@ -5,7 +5,7 @@ from __future__ import annotations
 import shutil
 import sqlite3
 import threading
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import replace
 
 from palace.index.pacing import WaitInterrupted, check_scope
@@ -96,7 +96,7 @@ def test_competing_row_versions_have_a_single_winner(tmp_path):
         table.insert({"body": "seed"})
         predicate = Eq("body", "seed")
         cursor = table.select(where=predicate, limit=1).after
-        barrier = threading.Barrier(2, timeout=10)
+        barrier = threading.Barrier(2)
 
         def attempt(body):
             barrier.wait()
@@ -340,7 +340,22 @@ def _stop_before_indexing(root, row_id, operation_id):
             os._exit(78)
 
 
-def test_row_commit_survives_offline_index_discovery(tmp_path):
+def _worker_passes(shelf, monkeypatch):
+    """Count completed calls made by the worker without causing a pass."""
+    completed = threading.Semaphore(0)
+    reconcile = shelf.reconcile_rows
+
+    def observed(**kwargs):
+        try:
+            return reconcile(**kwargs)
+        finally:
+            completed.release()
+
+    monkeypatch.setattr(shelf, "reconcile_rows", observed)
+    return completed.acquire
+
+
+def test_row_commit_survives_offline_index_discovery(tmp_path, monkeypatch):
     """A derived cursor write after commit can fail the reply and hide missed work."""
     import os
     import subprocess
@@ -389,8 +404,10 @@ def test_row_commit_survives_offline_index_discovery(tmp_path):
             return [(hit.row_id, hit.version) for hit in result.hits]
 
         assert fresh.wait_indexed(saved).outcome == "pending" and not search()
+        wait_for_pass = _worker_passes(fresh, monkeypatch)
         with fresh.row_worker(embedder=embedder, coalesce=0.01):
-            assert fresh.wait_indexed(saved, timeout=10).outcome == "indexed"
+            wait_for_pass()
+            assert fresh.wait_indexed(saved).outcome == "indexed"
         (current,) = fresh.index_status().tables
         assert (
             current.pending == 0 and current.indexed_through == current.sequence == saved.sequence
@@ -406,13 +423,13 @@ def test_row_publication_allows_source_edits_but_fences_erasure(tmp_path, monkey
     """A paused local index write must not hold up a row edit or a file add."""
     shelf, settings = make_shelf(tmp_path)
     embedder = HashEmbedder()
-    entered, release = threading.Event(), threading.Event()
+    holding_source_lock, release = Future(), threading.Event()
     publish = row_index.commit_plan
 
     def paused(*args, **kwargs):
-        entered.set()
-        if not release.wait(30):
-            raise TimeoutError
+        # Check ownership on the publishing thread. Another thread may be using the shelf.
+        holding_source_lock.set_result(shelf._mutex._is_owned())
+        release.wait()
         return publish(*args, **kwargs)
 
     with shelf:
@@ -434,12 +451,8 @@ def test_row_publication_allows_source_edits_but_fences_erasure(tmp_path, monkey
             fault.setattr(row_index, "commit_plan", paused)
             worker = pool.submit(shelf.reconcile_rows, embedder=embedder, limit=1)
             try:
-                assert entered.wait(15)
-                writes = pool.submit(edit)
-                try:
-                    changed, latest = writes.result(timeout=10)
-                except TimeoutError:
-                    raise AssertionError("index publication blocked source edits") from None
+                assert not holding_source_lock.result(), "index publication blocked source edits"
+                changed, latest = pool.submit(edit).result()
                 assert (
                     _code(lambda: messages.delete(row.row_id, if_version=latest.version))
                     == "writer-busy"
@@ -463,17 +476,17 @@ def test_row_publication_allows_source_edits_but_fences_erasure(tmp_path, monkey
         assert shelf.verify().ok
 
 
-def test_worker_does_not_publish_a_deleted_row(tmp_path):
+def test_worker_does_not_publish_a_deleted_row(tmp_path, monkeypatch):
     """The provider holds neither the shelf mutex nor the writer during its wait."""
     shelf, _ = make_shelf(tmp_path)
     entered, release = threading.Event(), threading.Event()
     retries = []
+    wait_for_pass = _worker_passes(shelf, monkeypatch)
 
     class Slow(HashEmbedder):
         def embed(self, texts):
             entered.set()
-            if not release.wait(10):
-                raise TimeoutError
+            release.wait()
             try:
                 check_scope()
             except WaitInterrupted:
@@ -487,13 +500,15 @@ def test_worker_does_not_publish_a_deleted_row(tmp_path):
         row = messages.insert({"body": "oriole"})
         with shelf.row_worker(embedder=Slow(), limit=1, coalesce=0.01):
             try:
-                if not entered.wait(10):
-                    raise TimeoutError
+                entered.wait()
                 late = messages.insert({"body": "waxwing"})
                 erased = messages.delete(row.row_id, if_version=row.version)
             finally:
                 release.set()
-            live = shelf.wait_indexed(late, timeout=10)
+            # The worker takes one row per pass. Let both real passes finish.
+            wait_for_pass()  # the paused job
+            wait_for_pass()  # the surviving row
+            live = shelf.wait_indexed(late)
         assert (
             live.outcome,
             shelf.wait_indexed(erased).outcome,

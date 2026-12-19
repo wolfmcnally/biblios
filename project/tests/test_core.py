@@ -316,14 +316,58 @@ def test_derived_transactions_require_durability_before_their_first_write(shelf,
     assert not weak, f"weaker derived transactions: {sorted(weak)}"
 
 
+def test_reader_checkpoint_requires_the_device_flush(tmp_path, monkeypatch):
+    """A checkpoint can already be visible when macOS refuses to drain the device."""
+    import fcntl
+    import os
+    from types import SimpleNamespace
+
+    from biblios import control
+
+    owner, settings = make_shelf(tmp_path)
+    with owner:
+        entry = owner.add("entry.txt", b"original").entry_id
+        assert owner.reconcile(settings, embedder=HashEmbedder()).accepted
+        bound = BoundShelf(owner.local_binding(), owner)
+        root = owner.palace_store
+        marker = root / "consumer-readable.json"
+        full = getattr(fcntl, "F_FULLFSYNC", object())
+        original = fcntl.fcntl
+
+        def fail(fd, operation, *args):
+            if operation == full:
+                if target.exists() and os.path.samestat(os.fstat(fd), target.stat()):
+                    if target != root or marker.exists():
+                        raise OSError("device did not confirm the checkpoint")
+                if not isinstance(full, int):
+                    return 0
+            return original(fd, operation, *args)
+
+        with monkeypatch.context() as fault:
+            # Exercise the macOS device response on both supported host systems.
+            fault.setattr(control, "sys", SimpleNamespace(platform="darwin"), raising=False)
+            fault.setattr(fcntl, "F_FULLFSYNC", full, raising=False)
+            fault.setattr(fcntl, "fcntl", fail)
+            for target in (marker.with_suffix(".partial"), root, root):
+                with pytest.raises(ConsumerError) as refused:
+                    bound.checkpoint()
+                assert refused.value.effect == "recovery-required"
+                assert marker.exists() == (target == root)
+    with open_shelf(owner.root) as fresh:
+        assert BoundShelf(fresh.local_binding(), fresh).checkpoint().searchable == 1
+        assert fresh.download(entry) == b"original" and fresh.verify().ok
+
+
 def test_retry_cannot_treat_an_existing_index_as_a_completed_flush(tmp_path, monkeypatch):
     """An interrupted first open can leave its names visible despite a failed sync."""
     import os
 
+    from biblios import control
+
     owner, settings = make_shelf(tmp_path)
     with owner:
         entry = owner.add("a.txt", b"surviving stored bytes").entry_id
-    real = os.fsync
+    real = control.sync_descriptor
 
     def fail_index_sync(fd):
         if index.is_dir() and os.path.samestat(index.stat(), os.fstat(fd)):
@@ -333,7 +377,7 @@ def test_retry_cannot_treat_an_existing_index_as_a_completed_flush(tmp_path, mon
     for index in (owner.palace_store, owner.chunks_db.parent):
         for _ in range(2):
             with open_shelf(owner.root) as fresh, monkeypatch.context() as fault:
-                fault.setattr(os, "fsync", fail_index_sync)
+                fault.setattr(control, "sync_descriptor", fail_index_sync)
                 try:
                     result = fresh.reconcile(settings, embedder=HashEmbedder())
                 except ConsumerError as error:

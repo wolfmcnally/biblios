@@ -23,7 +23,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Literal
 
-from biblios.control import ConsumerError, sync_directory
+from biblios.control import ConsumerError, sync_descriptor, sync_directory
 from biblios.derived import StatIdentity
 
 if TYPE_CHECKING:
@@ -347,7 +347,7 @@ def _record_retention(target: Path, entry_id: str, provenance: Provenance) -> No
     with partial.open("w") as stream:
         json.dump(document, stream, sort_keys=True)
         stream.flush()
-        os.fsync(stream.fileno())
+        sync_descriptor(stream.fileno())
     os.replace(partial, path)
     _sync_records(directory)
 
@@ -537,7 +537,7 @@ def _stage(path: Path, data: bytes, provenance: Provenance) -> Path:
     with mirror_output(provenance.scratch or provenance.store, path.parent) as (writing, stream):
         stream.write(data)
         stream.flush()
-        os.fsync(stream.fileno())
+        sync_descriptor(stream.fileno())
         _rename(writing, partial, "noreplace")
     return partial
 

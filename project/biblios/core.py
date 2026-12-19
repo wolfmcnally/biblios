@@ -15,7 +15,6 @@ import contextvars
 import hashlib
 import json
 import math
-import os
 import sqlite3
 import struct
 import time
@@ -37,6 +36,7 @@ from biblios.control import (
     controlled,
     provider_outcome,
     provider_throttled,
+    sync_descriptor,
     sync_directory,
     write_database,
 )
@@ -5726,7 +5726,7 @@ def _open_index(shelf, root: Path, identity: EmbeddingIdentity):
         marker = schema_version_path(root)
         try:
             with marker.open("rb") as stream:
-                os.fsync(stream.fileno())
+                sync_descriptor(stream.fileno())
             sync_directory(marker.parent)
             sync_directory(db.parent)
             sync_directory(root)

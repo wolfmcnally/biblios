@@ -13,7 +13,7 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Never
 
-from biblios.control import ConsumerError, sync_directory
+from biblios.control import ConsumerError, sync_descriptor, sync_directory
 from biblios.errors import BibliosError
 from biblios.mirrors import _rename
 from biblios.shelf import (
@@ -42,7 +42,7 @@ def _inventory(path: Path, *, flush: bool = False) -> tuple:
     elif stat.S_ISREG(info.st_mode) and info.st_nlink == 1:
         with path.open("rb") as stream:
             if flush:
-                os.fsync(stream.fileno())
+                sync_descriptor(stream.fileno())
             value = hashlib.file_digest(stream, "sha256").hexdigest()
     else:
         _refuse()
