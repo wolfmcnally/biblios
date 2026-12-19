@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 import shutil
 import sqlite3
@@ -21,7 +22,7 @@ from collections.abc import Collection, Iterator
 from contextlib import closing, contextmanager
 from dataclasses import asdict, dataclass, replace
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, BinaryIO
 
 from castle import tables as source
 from castle.namespace import (
@@ -194,10 +195,52 @@ def temporary_work(scratch: Path) -> tempfile.TemporaryDirectory[str]:
     return tempfile.TemporaryDirectory(dir=work)
 
 
-def discard_work(scratch: Path) -> None:
+_MIRROR_OUTPUT = ".biblios-render-"
+
+
+@contextmanager
+def mirror_output(scratch: Path, mirror: Path) -> Iterator[tuple[Path, BinaryIO]]:
+    """Never stream partial output into the name that can hold a displaced edit."""
+    work = _work_root(scratch)
+    work.mkdir(mode=0o700, parents=True, exist_ok=True)
+    name = _MIRROR_OUTPUT + uuid.uuid4().hex
+    across = work.stat().st_dev != mirror.stat().st_dev
+    output = (mirror if across else work) / name
+    descriptor = os.open(output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
+    with os.fdopen(descriptor, "wb") as stream:
+        if across:
+            # A rename must stay on the mirror device. Remember this private name
+            # and file identity in the same disposable workspace before writing.
+            ticket = work / (name + "." + str(os.fstat(stream.fileno()).st_ino))
+            ticket.mkdir()
+            sync_directory(work)
+            sync_directory(scratch)
+            sync_directory(scratch.parent)
+        yield output, stream
+    if across:
+        sync_directory(mirror)
+        ticket.rmdir()
+
+
+def discard_work(scratch: Path, mirror: Path) -> None:
     """Under both writers. Scratch is never an input to conversion recovery."""
     work = _work_root(scratch)
     if work.exists():
+        for ticket in work.glob(_MIRROR_OUTPUT + "*.*"):
+            # Only our empty reservation names a file outside scratch. Never
+            # follow a link or remove a different file now occupying that name.
+            if not re.fullmatch(r"[a-f0-9]{32}\.[0-9]+", ticket.name.removeprefix(_MIRROR_OUTPUT)):
+                continue
+            if ticket.is_symlink() or not ticket.is_dir() or any(ticket.iterdir()):
+                raise _recovery()
+            name, number = ticket.name.rsplit(".", 1)
+            output = mirror / name
+            _check_path(output)
+            if output.exists():
+                if not output.is_file() or output.stat().st_ino != int(number):
+                    raise _recovery()
+                output.unlink()
+            sync_directory(mirror)
         shutil.rmtree(work)
         if work.exists(follow_symlinks=False):
             raise _recovery()
@@ -763,7 +806,7 @@ def _settle_staging(shelf: Shelf) -> None:
             with writer(shelf.root):
                 _local(shelf, exclusive=True)
                 stage.unlink(missing_ok=True)
-                discard_work(scratch)
+                discard_work(scratch, shelf.mirror_root)
         # Retry even if an earlier unlink succeeded but its flush failed.
         sync_directory(shelf.palace_store)
         if work.exists():

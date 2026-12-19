@@ -56,6 +56,7 @@ Lane = Literal["envelope", "consumer"]
 _FRONT_MATTER = re.compile(r"^---\n(.*?)\n---\n?(.*)$", re.DOTALL)
 _RETAINED = ".retained-"
 _RETENTIONS = "mirror-retained"
+RETENTION_SCHEMA = "biblios.mirror-retained/1"
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,6 +78,10 @@ class Provenance:
     operation_id: str | None
     revision: int | None
     """The namespace revision the retaining operation was admitted at."""
+    incoming: tuple[str, str] | None = None
+    """The source and digest of the new rendering, if this write stages one."""
+    scratch: Path | None = None
+    """Workspace on this binding, for private writes only."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -318,16 +323,14 @@ def _sync_existing(path: Path, entry_id: str, store: Path) -> None:
 
 
 def _record_retention(target: Path, entry_id: str, provenance: Provenance) -> None:
-    """Write the record after the no-replace retention it describes.
-
-    The bytes are kept first; an interruption before this write leaves a retained file
-    with no record, which status reports as unattributed and nothing infers.
+    """Persist the existing origin record before ordinary retention or after a
+    recoverable, fixed-name cancellation. The record alone proves no file moved.
     """
     sync_directory(target.parent)
     directory = retention_directory(provenance.store, entry_id)
     directory.mkdir(parents=True, exist_ok=True)
     document = {
-        "schema": "biblios.mirror-retained/1",
+        "schema": RETENTION_SCHEMA,
         "entry_id": entry_id,
         "retained": target.name,
         "mirror_sha256": target.name.rsplit("-", 1)[1],
@@ -485,8 +488,8 @@ def _retain(
     provenance: Provenance,
     label: str | None = None,
 ) -> Path:
-    """Move ``file`` to a new unique retained name with a no-replace rename, then record
-    its provenance. With ``label`` the name is the fixed :func:`retained_path`, and one
+    """Move ``file`` to a unique retained name with a no-replace rename.
+    With ``label`` the name is the fixed :func:`retained_path`, and one
     already present refuses ``mirror-retention-failed`` (nothing is replaced)."""
     data_digest = digest(file.read_bytes())
     if label is not None:
@@ -503,36 +506,45 @@ def _retain(
     for counter in range(1000):
         name = f"{entry_id}.md{_RETAINED}{stamp}-{counter}-{data_digest}"
         target = entry_root / name
+        record = retention_directory(provenance.store, entry_id) / (name + ".json")
+        if any(
+            p.exists(follow_symlinks=False) for p in (target, record, record.with_suffix(".tmp"))
+        ):
+            continue
+        # The generated name cannot be recovered from the stage. Persist its
+        # provenance while the displaced bytes still occupy the known path.
+        _record_retention(target, entry_id, provenance)
         try:
             _rename(file, target, "noreplace")
         except FileExistsError:
+            record.unlink()
+            sync_directory(record.parent)
             continue
-        _record_retention(target, entry_id, provenance)
+        sync_directory(target.parent)
         return target
     raise ConsumerError("mirror-retention-failed", stage="index", effect="recovery-required")
 
 
-def _stage(
-    path: Path, data: bytes, entry_id: str, provenance: Provenance
-) -> tuple[Path, tuple[Path, ...]]:
-    """Write ``data`` to the entry's exclusive staging file (the caller retained any
-    stale one first, see :func:`_retain_interrupted`)."""
+def _stage(path: Path, data: bytes, provenance: Provenance) -> Path:
+    """Only put complete bytes at the entry's exchange name."""
+    from biblios.cleanup import mirror_output
+
     partial = path.with_suffix(".partial")
-    kept: tuple[Path, ...] = ()
     if partial.is_symlink():
         raise ConsumerError("artifact-outside-domain", stage="index")
-    descriptor = os.open(partial, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)
-    with os.fdopen(descriptor, "wb") as stream:
+    with mirror_output(provenance.scratch or provenance.store, path.parent) as (writing, stream):
         stream.write(data)
         stream.flush()
         os.fsync(stream.fileno())
-    return partial, kept
+        _rename(writing, partial, "noreplace")
+    return partial
 
 
 def _staging(provenance: Provenance, reason: str = "staging-discarded") -> Provenance:
-    """A staging file's bytes are not known to be any recorded conversion's mirror."""
+    """Only an identified incoming conversion can own staged bytes."""
+    source, recorded = provenance.incoming or (None, None)
     return Provenance(
-        provenance.store, reason, None, None, provenance.operation_id, provenance.revision
+        provenance.store, reason, source, recorded, provenance.operation_id, provenance.revision
     )
 
 
@@ -557,9 +569,12 @@ def _retain_interrupted(path: Path, entry_id: str, provenance: Provenance) -> tu
         raise ConsumerError("artifact-outside-domain", stage="index")
     if not partial.exists():
         return ()
-    # The bytes may also be this write's own staging or an edit; the recorded source is
-    # claimed only when they are exactly the recorded conversion's mirror.
-    recorded = digest(partial.read_bytes()) == provenance.recorded_mirror_sha256
+    # Before the exchange the incoming rendering can be here. Afterward it
+    # can be the displaced mirror. Attribute only an exact match.
+    found = digest(partial.read_bytes())
+    if found != provenance.recorded_mirror_sha256:
+        provenance = _staging(provenance)
+    recorded = found == provenance.recorded_mirror_sha256
     interrupted = Provenance(
         provenance.store,
         "interrupted-write",
@@ -622,9 +637,8 @@ def write_mirror(
     wanted = digest(data)
     if path.is_file() and digest(path.read_bytes()) == wanted:
         return WriteOutcome(path, wanted, finish_mirror(path, provenance, expected=expected))
-    interrupted = _retain_interrupted(path, entry_id, provenance)
-    partial, kept = _stage(path, data, entry_id, provenance)
-    kept = interrupted + kept
+    kept = _retain_interrupted(path, entry_id, provenance)
+    partial = _stage(path, data, provenance)
     if expected is None:
         try:
             _rename(partial, path, "noreplace")

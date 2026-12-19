@@ -519,6 +519,182 @@ def test_only_current_text_reaches_a_union_rerank_and_its_retry(tmp_path, monkey
         ), "superseded text survived the provider boundary"
 
 
+@pytest.mark.parametrize(
+    "window", ["replace", "drain", "swap", "moved", "record", "torn", "superseded", "published"]
+)
+def test_replacement_settles_interrupted_mirror_output(tmp_path, monkeypatch, window):
+    """Neither a staged rendering nor the copy displaced by it may lose its origin."""
+    from biblios import mirrors
+
+    monkeypatch.setattr(cleanup, "wake", lambda shelf: None)
+    shelf, settings = make_shelf(tmp_path)
+    original = b"obsolete redbud manuscript"
+    updated = b"replacement hawthorn"
+    with shelf:
+        missing = window in {"superseded", "published"}
+        entry = shelf.add(
+            "book.txt", b"prelude" if missing or window == "swap" else original
+        ).entry_id
+        path = shelf.mirror_path(entry)
+        if missing or window in {"swap", "moved", "record"}:
+            assert shelf.reconcile(settings, embedder=HashEmbedder()).accepted
+        if missing:
+            path.unlink()  # a replacement needs a first write despite the earlier record
+        if missing or window == "swap":
+            shelf.update("book.txt", original)
+        source = shelf.stat("book.txt").cas_id
+        if window in {"moved", "record"}:
+            shelf.update("book.txt", updated)
+
+        rename, replace_file, fdopen = mirrors._rename, os.replace, os.fdopen
+
+        def stop_at_move(file, target, flag):
+            if window in {"replace", "drain", "swap", "superseded"} and target == path:
+                assert original in file.read_bytes()
+                raise KeyboardInterrupt
+            rename(file, target, flag)
+            if window == "published" and target == path:
+                assert original in target.read_bytes()
+                raise KeyboardInterrupt
+            if window == "moved" and ".md.retained-" in target.name:
+                assert original in target.read_bytes()
+                raise KeyboardInterrupt
+
+        def stop_at_record(file, target, *args, **kwargs):
+            if window == "record" and target.parent == mirrors.retention_directory(
+                shelf.palace_store, entry
+            ):
+                assert source.encode() in file.read_bytes()
+                raise KeyboardInterrupt
+            return replace_file(file, target, *args, **kwargs)
+
+        def short_write(fd, mode, *args, **kwargs):
+            if window == "torn" and mode == "wb":
+                with fdopen(fd, mode) as stream:
+                    stream.write(original[:15])
+                raise KeyboardInterrupt
+            return fdopen(fd, mode, *args, **kwargs)
+
+        with monkeypatch.context() as fault:
+            fault.setattr(mirrors, "_rename", stop_at_move)
+            fault.setattr(os, "replace", stop_at_record)
+            fault.setattr(os, "fdopen", short_write)
+            with pytest.raises(KeyboardInterrupt):
+                shelf.reconcile(settings, embedder=HashEmbedder())
+            if window == "drain":
+                # Both versions can have grants when neither reached acceptance.
+                shelf.update("book.txt", original + b" revised")
+                with pytest.raises(KeyboardInterrupt):
+                    shelf.reconcile(settings, embedder=HashEmbedder())
+
+    with open_shelf(shelf.root) as owner:
+        if window == "swap":
+            assert owner.reconcile(settings, embedder=HashEmbedder()).accepted
+        if window not in {"moved", "record"}:
+            owner.update("book.txt", updated)
+        if window in {"drain", "superseded"}:
+            assert not owner.drain_cleanup().pending
+        result = owner.reconcile(settings, embedder=HashEmbedder())
+        assert result.outcome(entry).outcome == "searchable", "new output mistaken for an edit"
+        assert not owner.drain_cleanup().pending
+
+    with open_shelf(shelf.root) as owner:
+        assert owner.download(entry) == updated and updated in path.read_bytes()
+        assert owner.verify().ok
+        leftover = [
+            file.relative_to(owner.root)
+            for file in owner.root.rglob("*")
+            if file.is_file()
+            and any(value in file.read_bytes() for value in (original[:15], source.encode()))
+        ]
+        assert not leftover, "retired mirror material survived"
+
+
+def test_interrupted_output_on_another_device_refuses_a_substitute(tmp_path, monkeypatch):
+    """A temporary name alone cannot identify output on the mirror device."""
+    import stat
+    from pathlib import Path
+
+    from biblios import mirrors
+
+    shelf, settings = make_shelf(tmp_path)
+    with shelf:
+        entry = shelf.add("oak.txt", b"evergreen oak").entry_id
+        work = shelf.local_binding().scratch_root / "consumer"
+        inspect = Path.stat
+        rename = mirrors._rename
+        partial = shelf.mirror_path(entry).with_suffix(".partial")
+        files = []
+
+        def separate_device(path, *args, **kwargs):
+            result = inspect(path, *args, **kwargs)
+            if path == work:
+                fields = list(result)
+                fields[stat.ST_DEV] += 1
+                return os.stat_result(fields)
+            return result
+
+        def stop(file, target, flag):
+            if target == partial:
+                files.append(file)
+                raise KeyboardInterrupt
+            rename(file, target, flag)
+
+        with monkeypatch.context() as fault:
+            fault.setattr(Path, "stat", separate_device)
+            fault.setattr(mirrors, "_rename", stop)
+            with pytest.raises(KeyboardInterrupt):
+                shelf.reconcile(settings, embedder=HashEmbedder())
+        (output,) = files
+        assert output.parent == shelf.mirror_root
+        held = output.rename(output.parent / "held")
+        output.write_bytes(b"independent notes")
+
+    with open_shelf(shelf.root) as owner:
+        with pytest.raises(ConsumerError, match="cleanup-recovery-required"):
+            owner.drain_cleanup()
+        assert output.read_bytes() == b"independent notes" and b"evergreen oak" in held.read_bytes()
+        independent = output.rename(output.parent / "notes")
+        held.rename(output)
+        assert not owner.drain_cleanup().pending
+        assert not output.exists() and independent.read_bytes() == b"independent notes"
+        assert owner.reconcile(settings, embedder=HashEmbedder()).accepted
+
+
+def test_dispose_only_proven_output_from_earlier_temporary_records(tmp_path, monkeypatch):
+    """Earlier writers already moved the retained file before writing its record."""
+    from biblios import mirrors
+
+    monkeypatch.setattr(cleanup, "wake", lambda shelf: None)
+    shelf, settings = make_shelf(tmp_path)
+    with shelf:
+        entries = {
+            case: shelf.add(case + ".txt", case.encode() + b" redwood").entry_id
+            for case in ("complete", "edited", "torn")
+        }
+        assert shelf.reconcile(settings, embedder=HashEmbedder()).accepted
+        for case in entries:
+            shelf.update(case + ".txt", case.encode() + b" cedar")
+        assert shelf.reconcile(settings, embedder=HashEmbedder()).accepted
+        copies = {}
+        for case, entry in entries.items():
+            (copy,) = mirrors.retained_files(shelf.mirror_root, entry)
+            copies[case] = copy
+            records = mirrors.retention_directory(shelf.palace_store, entry)
+            old = (records / (copy.name + ".json")).rename(records / (copy.name + ".tmp"))
+            if case == "torn":
+                old.write_bytes(old.read_bytes()[:-4])
+            elif case == "edited":
+                copy.write_bytes(b"personal commentary")
+
+    with open_shelf(shelf.root) as owner:
+        assert not owner.drain_cleanup().pending
+        assert not copies["complete"].exists(), "complete earlier rendering survived"
+        assert copies["edited"].read_bytes() == b"personal commentary"
+        assert b"torn redwood" in copies["torn"].read_bytes()
+        assert owner.verify().unattributed == 2
+
+
 @pytest.mark.parametrize("case", ["accepted", "earlier", "generated"])
 def test_cleanup_distinguishes_indexed_edits_from_renderings(tmp_path, monkeypatch, case):
     """An accepted hand edit can match both saved digests without being a conversion."""

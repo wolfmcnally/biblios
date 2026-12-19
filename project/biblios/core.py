@@ -3738,7 +3738,14 @@ class _Run:
         expected_exchange = None
         own_staged = False
         adopted = False
-        stale = existing is not None and record is None and self._own_stale(entry, existing)
+        stale = (
+            existing is not None
+            and (
+                record is None
+                or (record.state == "superseded" and digest(existing) != record.mirror_sha256)
+            )
+            and self._own_stale(entry, existing)
+        )
         if grant[2] == "adopt-existing":
             # A caller-vouched existing mirror (rebuilding a lost store): exactly the
             # vouched bytes, or nothing; never converted over, never written.
@@ -3938,6 +3945,14 @@ class _Run:
         """The no-replace first mirror: intended digest recorded, then written."""
         entry = prepared.entry
         wanted = digest(prepared.data)
+        # A previous first write may have stopped before its no-replace rename.
+        partial = path.with_suffix(".partial")
+        prior = stale = None
+        if partial.is_file() and not partial.is_symlink():
+            previous = partial.read_bytes()
+            stale = self._own_stale(entry, previous)
+            if stale is not None:
+                prior = digest(previous)
         with transaction(self.volatile.conn):
             self.volatile.conn.execute(
                 "UPDATE grants SET state='materializing', intended_mirror_sha256=? "
@@ -3949,7 +3964,14 @@ class _Run:
             prepared.data,
             expected=None,
             provenance=Provenance(
-                self.root, "staging", None, None, self.request.operation_id, self.revision
+                self.root,
+                "staging",
+                stale,
+                prior,
+                self.request.operation_id,
+                self.revision,
+                incoming=(entry.cas_id, wanted),
+                scratch=self.bound.binding.scratch_root,
             ),
         )
 
@@ -5341,6 +5363,13 @@ class _Run:
             None if record is None or record.converter == EDIT_CONVERTER else record.mirror_sha256,
             stage.operation_id,
             stage.observed_revision,
+            scratch=self.bound.binding.scratch_root,
+            incoming=(entry.cas_id, stage.entry.mirror_sha256)
+            if prepared.action == "publish"
+            and prepared.converter != EDIT_CONVERTER
+            and entry.cas_id is not None
+            and stage.entry.mirror_sha256 is not None
+            else None,
         )
         with self._index() as conn:
             if prepared.action == "publish":
@@ -5361,14 +5390,7 @@ class _Run:
                         path,
                         prepared.data,
                         expected=prepared.expected_exchange,
-                        provenance=Provenance(
-                            self.root,
-                            reason,
-                            provenance.source_cas_id,
-                            provenance.recorded_mirror_sha256,
-                            stage.operation_id,
-                            stage.observed_revision,
-                        ),
+                        provenance=replace(provenance, reason=reason),
                     )
                 elif prepared.provenance == "update-seam":
                     write_mirror(path, prepared.data, expected=None, provenance=provenance)

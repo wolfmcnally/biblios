@@ -881,7 +881,7 @@ def _dispose_retained(binding: ShelfBinding, store, entries, contents, pairs) ->
     Coverage is bounded by the current checkpoint provenance: a retained file whose
     entry no longer has a checkpoint naming a selected content is not found, and is
     neither disposed of nor reported. Nothing scans for it."""
-    from biblios.mirrors import _rename, digest
+    from biblios.mirrors import RETENTION_SCHEMA, _rename, digest
 
     wanted, kept = set(contents), []
     root = binding.mirror_root.resolve()
@@ -890,8 +890,26 @@ def _dispose_retained(binding: ShelfBinding, store, entries, contents, pairs) ->
         if not records.is_dir():
             continue
         disposed = []
-        for record_file in sorted(records.glob("*.json")):
-            record = json.loads(record_file.read_text())
+        for record_file in sorted(records.iterdir()):
+            # An older writer moved the bytes first. Its complete temporary
+            # record is a hint for the same checks, never proof on its own.
+            temporary = record_file.suffix == ".tmp" and record_file.name.startswith(
+                entry_id + ".md.retained-"
+            )
+            if temporary:
+                if record_file.with_suffix(".json").exists():
+                    disposed.append(record_file)
+                    continue
+                try:
+                    record = json.loads(record_file.read_text())
+                except (json.JSONDecodeError, UnicodeDecodeError):
+                    # Torn metadata cannot attribute a file. Keep those bytes.
+                    disposed.append(record_file)
+                    continue
+            elif record_file.suffix == ".json":
+                record = json.loads(record_file.read_text())
+            else:
+                continue
             source = record.get("source_cas_id")
             if source not in wanted and source not in pairs.get(entry_id, ()):
                 continue
@@ -902,7 +920,8 @@ def _dispose_retained(binding: ShelfBinding, store, entries, contents, pairs) ->
                 "/" in name
                 or not name.startswith(entry_id + ".md.retained-")
                 or record.get("entry_id") != entry_id
-                or record_file.name != name + ".json"
+                or record_file.stem != name
+                or record.get("schema") != RETENTION_SCHEMA
             ):
                 raise ConsumerError(
                     "artifact-outside-domain", stage="history", effect="recovery-required"
@@ -939,6 +958,8 @@ def _dispose_retained(binding: ShelfBinding, store, entries, contents, pairs) ->
                 kept.append(name)
             except FileExistsError:
                 kept.append(claim.name)
+            if temporary:
+                disposed.append(record_file)
         # Make the unlinks and restorations durable before forgetting their proof.
         if binding.mirror_root.exists():
             sync_directory(binding.mirror_root)
@@ -1072,7 +1093,7 @@ def _disposition(binding: ShelfBinding, document: dict) -> tuple[str, ...]:
     _supersede_recorded(binding, recorded)
     _dispose_versions(binding, pairs)
     _dispose_stores(binding, selected, contents)
-    discard_work(binding.scratch_root)
+    discard_work(binding.scratch_root, binding.mirror_root)
     if "cutover" in document:
         # Only a published excision marker can authorize recovery. An earlier
         # interrupted staging write can still name the removed entries.
@@ -1118,7 +1139,7 @@ def _recorded_by_content(binding: ShelfBinding, store, entries, contents, pairs)
     from biblios.mirrors import EDIT_CONVERTER
 
     recorded = {}
-    expected: dict[str, str | None] = {}
+    expected: dict[str, set[str]] = {}
     if store is None:
         return recorded, expected
     queue = read_volatile(binding.palace_root)
@@ -1131,24 +1152,38 @@ def _recorded_by_content(binding: ShelfBinding, store, entries, contents, pairs)
                 if record.source_cas_id in wanted or record.source_cas_id in old:
                     recorded[entry] = record
                     generated = record.converted and record.converter != EDIT_CONVERTER
-                    expected[entry] = record.mirror_sha256 if generated else None
-                continue
+                    expected[entry + ".md"] = {record.mirror_sha256} if generated else set()
+                # A missing mirror can require a new first write after an earlier
+                # acceptance. Never let a grant displace a current owner.
+                if record.state != "superseded":
+                    continue
             if queue is None:
                 continue
-            # No accepted owner. A grant alone cannot prove which bytes we wrote.
-            # Leave competing claims or another publication untouched.
+            # Several versions may have stopped during a first write. Only
+            # reclaim bytes whose every claim agrees with the disposal.
             claims = queue.conn.execute(
-                "SELECT cas_id, intended_mirror_sha256 FROM grants WHERE entry_id=? "
-                "AND intended_mirror_sha256 IS NOT NULL AND kind!='adopt-existing' "
+                "SELECT cas_id, intended_mirror_sha256, kind FROM grants WHERE entry_id=? "
+                "AND intended_mirror_sha256 IS NOT NULL "
                 "AND NOT EXISTS (SELECT 1 FROM stages WHERE entry_id=?)",
                 (entry, entry),
-            ).fetchall()
-            if len(claims) == 1:
-                source, intended = claims[0]
+            )
+            eligible, protected = set(), set()
+            for source, intended, kind in claims:
+                if kind in (None, "adopt-existing"):
+                    protected.add(intended)
+                    continue
                 if (source in wanted or source in old) and store.has_rendering(
                     entry, source, intended
                 ):
-                    expected[entry] = intended
+                    eligible.add(intended)
+                else:
+                    protected.add(intended)
+            for intended in eligible - protected:
+                if record is None or record.mirror_sha256 != intended:
+                    expected.setdefault(entry + ".md", set()).add(intended)
+                expected.setdefault(entry + ".partial", set()).add(intended)
+            if protected and entry + ".md" in expected:
+                expected[entry + ".md"].difference_update(protected)
     return recorded, expected
 
 
@@ -1162,8 +1197,7 @@ def _dispose_recorded_mirrors(binding: ShelfBinding, expected) -> tuple[str, ...
 
     kept = []
     root = binding.mirror_root.resolve()
-    for entry_id, intended in sorted(expected.items()):
-        name = entry_id + ".md"
+    for name, intended in sorted(expected.items()):
         file = binding.mirror_root / name
         claim = binding.mirror_root / (name + _CLAIM)
         if not claim.exists() and not claim.is_symlink():
@@ -1180,7 +1214,7 @@ def _dispose_recorded_mirrors(binding: ShelfBinding, expected) -> tuple[str, ...
             raise ConsumerError(
                 "artifact-outside-domain", stage="history", effect="recovery-required"
             )
-        if intended is not None and digest(claim.read_bytes()) == intended:
+        if intended and digest(claim.read_bytes()) in intended:
             claim.unlink()
             continue
         try:

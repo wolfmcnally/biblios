@@ -111,12 +111,12 @@
   },
   "pytest:project/tests/test_cleanup.py::test_cleanup_after_a_first_write_preserves_only_unrelated_bytes[edited]": {
     "command": "./bin/test -n 0 'project/tests/test_cleanup.py::test_cleanup_after_a_first_write_preserves_only_unrelated_bytes[edited]' -q --tb=short",
-    "defect": "Remove a claimed file without comparing the current bytes to the proven digest.",
+    "defect": "Remove a claimed file without comparing its bytes against the eligible renderings.",
     "expect": "edited bytes lost",
     "plant": {
       "path": "project/biblios/history.py",
-      "replace": "        if intended is not None and digest(claim.read_bytes()) == intended:",
-      "with": "        if intended is not None:"
+      "replace": "        if intended and digest(claim.read_bytes()) in intended:",
+      "with": "        if intended:"
     }
   },
   "pytest:project/tests/test_cleanup.py::test_cleanup_after_a_first_write_preserves_only_unrelated_bytes[mismatch]": {
@@ -131,12 +131,12 @@
   },
   "pytest:project/tests/test_cleanup.py::test_cleanup_after_a_first_write_preserves_only_unrelated_bytes[replace]": {
     "command": "./bin/test -n 0 'project/tests/test_cleanup.py::test_cleanup_after_a_first_write_preserves_only_unrelated_bytes[replace]' -q --tb=short",
-    "defect": "Ignore the corroborating rendering of a first write when identifying a retired copy.",
+    "defect": "Ignore eligible first renderings when selecting files to reclaim.",
     "expect": "stranded first mirror",
     "plant": {
       "path": "project/biblios/history.py",
-      "replace": "            if len(claims) == 1:",
-      "with": "            if False:"
+      "replace": "            for intended in eligible - protected:",
+      "with": "            for intended in ():"
     }
   },
   "pytest:project/tests/test_cleanup.py::test_cleanup_after_a_first_write_preserves_only_unrelated_bytes[restore]": {
@@ -195,7 +195,7 @@
     "expect": "input copy survived removal",
     "plant": {
       "path": "project/biblios/history.py",
-      "replace": "    discard_work(binding.scratch_root)",
+      "replace": "    discard_work(binding.scratch_root, binding.mirror_root)",
       "with": "    pass"
     }
   },
@@ -269,6 +269,16 @@
       "with": "    pass"
     }
   },
+  "pytest:project/tests/test_cleanup.py::test_dispose_only_proven_output_from_earlier_temporary_records": {
+    "command": "./bin/test -n 0 'project/tests/test_cleanup.py::test_dispose_only_proven_output_from_earlier_temporary_records' -q --tb=short",
+    "defect": "Discard an earlier temporary record before comparing retained bytes to the conversion.",
+    "expect": "complete earlier rendering survived",
+    "plant": {
+      "path": "project/biblios/history.py",
+      "replace": "                if record_file.with_suffix(\".json\").exists():",
+      "with": "                if True:"
+    }
+  },
   "pytest:project/tests/test_cleanup.py::test_embedding_stops_between_slices_and_before_a_physical_retry": {
     "command": "./bin/test -n 0 'project/tests/test_cleanup.py::test_embedding_stops_between_slices_and_before_a_physical_retry' -q",
     "defect": "Detach a physical embedding retry from the source currentness check.",
@@ -307,6 +317,16 @@
       "path": "project/biblios/cleanup.py",
       "replace": "        validate_disposition(shelf.palace_store, shelf._cas.epoch_id)",
       "with": "        pass"
+    }
+  },
+  "pytest:project/tests/test_cleanup.py::test_interrupted_output_on_another_device_refuses_a_substitute": {
+    "command": "./bin/test -n 0 'project/tests/test_cleanup.py::test_interrupted_output_on_another_device_refuses_a_substitute' -q --tb=short",
+    "defect": "Ignore a different file occupying the remembered temporary name.",
+    "expect": "DID NOT RAISE",
+    "plant": {
+      "path": "project/biblios/cleanup.py",
+      "replace": "                if not output.is_file() or output.stat().st_ino != int(number):",
+      "with": "                if not output.is_file():"
     }
   },
   "pytest:project/tests/test_cleanup.py::test_linked_index_refuses_before_cutover": {
@@ -377,6 +397,86 @@
       "path": "project/biblios/cleanup.py",
       "replace": "        db.executemany(\"DELETE FROM edits WHERE operation=?\", ((v,) for v in doc[\"finished\"]))",
       "with": "        db.execute(\"DELETE FROM edits\")"
+    }
+  },
+  "pytest:project/tests/test_cleanup.py::test_replacement_settles_interrupted_mirror_output[drain]": {
+    "command": "./bin/test -n 0 'project/tests/test_cleanup.py::test_replacement_settles_interrupted_mirror_output[drain]' -q --tb=short",
+    "defect": "Require a single obsolete grant before cleaning either version.",
+    "expect": "retired mirror material survived",
+    "plant": {
+      "path": "project/biblios/history.py",
+      "replace": "            for intended in eligible - protected:",
+      "with": "            for intended in eligible - protected if len(eligible) == 1 else ():"
+    }
+  },
+  "pytest:project/tests/test_cleanup.py::test_replacement_settles_interrupted_mirror_output[moved]": {
+    "command": "./bin/test -n 0 'project/tests/test_cleanup.py::test_replacement_settles_interrupted_mirror_output[moved]' -q --tb=short",
+    "defect": "Delay ordinary origin recording until after renaming the file.",
+    "expect": "retired mirror material survived",
+    "plant": {
+      "path": "project/biblios/mirrors.py",
+      "replace": "        _record_retention(target, entry_id, provenance)\n        try:\n            _rename(file, target, \"noreplace\")\n        except FileExistsError:\n            record.unlink()\n            sync_directory(record.parent)",
+      "with": "        try:\n            _rename(file, target, \"noreplace\")\n            _record_retention(target, entry_id, provenance)\n        except FileExistsError:\n            pass"
+    }
+  },
+  "pytest:project/tests/test_cleanup.py::test_replacement_settles_interrupted_mirror_output[published]": {
+    "command": "./bin/test -n 0 'project/tests/test_cleanup.py::test_replacement_settles_interrupted_mirror_output[published]' -q --tb=short",
+    "defect": "Never inspect first-write origin when a superseded record exists.",
+    "expect": "new output mistaken for an edit",
+    "plant": {
+      "path": "project/biblios/core.py",
+      "replace": "                or (record.state == \"superseded\" and digest(existing) != record.mirror_sha256)",
+      "with": "                or False"
+    }
+  },
+  "pytest:project/tests/test_cleanup.py::test_replacement_settles_interrupted_mirror_output[record]": {
+    "command": "./bin/test -n 0 'project/tests/test_cleanup.py::test_replacement_settles_interrupted_mirror_output[record]' -q --tb=short",
+    "defect": "Consider published records alone during cleanup.",
+    "expect": "retired mirror material survived",
+    "plant": {
+      "path": "project/biblios/history.py",
+      "replace": "            temporary = record_file.suffix == \".tmp\" and record_file.name.startswith(",
+      "with": "            temporary = False and record_file.name.startswith("
+    }
+  },
+  "pytest:project/tests/test_cleanup.py::test_replacement_settles_interrupted_mirror_output[replace]": {
+    "command": "./bin/test -n 0 'project/tests/test_cleanup.py::test_replacement_settles_interrupted_mirror_output[replace]' -q --tb=short",
+    "defect": "Lose the source of the earlier partial file when materializing the next version.",
+    "expect": "retired mirror material survived",
+    "plant": {
+      "path": "project/biblios/core.py",
+      "replace": "            stale = self._own_stale(entry, previous)",
+      "with": "            stale = None"
+    }
+  },
+  "pytest:project/tests/test_cleanup.py::test_replacement_settles_interrupted_mirror_output[superseded]": {
+    "command": "./bin/test -n 0 'project/tests/test_cleanup.py::test_replacement_settles_interrupted_mirror_output[superseded]' -q --tb=short",
+    "defect": "Ignore a first write whenever any record exists.",
+    "expect": "retired mirror material survived",
+    "plant": {
+      "path": "project/biblios/history.py",
+      "replace": "                if record.state != \"superseded\":",
+      "with": "                if True:"
+    }
+  },
+  "pytest:project/tests/test_cleanup.py::test_replacement_settles_interrupted_mirror_output[swap]": {
+    "command": "./bin/test -n 0 'project/tests/test_cleanup.py::test_replacement_settles_interrupted_mirror_output[swap]' -q --tb=short",
+    "defect": "Treat the interrupted incoming bytes as having unknown origin.",
+    "expect": "retired mirror material survived",
+    "plant": {
+      "path": "project/biblios/core.py",
+      "replace": "            incoming=(entry.cas_id, stage.entry.mirror_sha256)",
+      "with": "            incoming=None"
+    }
+  },
+  "pytest:project/tests/test_cleanup.py::test_replacement_settles_interrupted_mirror_output[torn]": {
+    "command": "./bin/test -n 0 'project/tests/test_cleanup.py::test_replacement_settles_interrupted_mirror_output[torn]' -q --tb=short",
+    "defect": "Leave incomplete output in the mirror directory with no private ownership record.",
+    "expect": "retired mirror material survived",
+    "plant": {
+      "path": "project/biblios/cleanup.py",
+      "replace": "    output = (mirror if across else work) / name",
+      "with": "    output = mirror / name"
     }
   },
   "pytest:project/tests/test_cleanup.py::test_snapshot_replacement_and_final_owner_bound_replay": {
