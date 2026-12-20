@@ -110,6 +110,94 @@ For direct request handling use `shelf.write_row(request)` with a `RowWrite` and
 
 Castle commits a row change and its receipt together. A write can return while the indexer is offline. Search checks the live version and withholds an older result immediately. Run the worker or a reconciliation pass to make new text searchable. Both discover outstanding work from the table’s change sequence, even after a lost wakeup or a restart. Permanent removal also waits for the required disposal of managed copies.
 
+### Query committed rows with SQL
+
+Use `shelf.read_sql(statement, parameters=(), *, tables, max_rows=1000, control=CallControl())` on a directory shelf or a bound shelf. Each call reads one committed snapshot of the tables you name, including edits the search worker has yet to process. It needs no provider. Normal shelf, binding and recovery checks still apply. Use `search` for ranked text matches.
+
+On a directory shelf, discover tables in an application-owned folder with `shelf.ls(folder)`. Keep entries with `entry.kind == "table"` and open each permitted table with `shelf.table_by_id(entry.entry_id)`.
+
+Pass a dictionary mapping SQL aliases to `LiveTable` handles from **this same open client**. Every handle must refer to a live table, even if the statement uses only some of them. On reopen, use the saved shelf and table IDs to reestablish the binding. A removed table cannot redirect a query to a replacement at the same path. A handle from another client is invalid even if the IDs match. The application must authorize access to every bound table and all its source columns, including fields excluded from search.
+
+Choose aliases independently of paths. Use 1 to 63 ASCII letters, digits or underscores, starting with a letter or underscore. Aliases must be distinct ignoring ASCII case. Castle reserves the `sqlite_` prefix.
+
+For example, using the `messages` table above, ask for the number of urgent messages by sender. Put values in a tuple. Use double quotes around a column name such as `"from"` that is also a SQL keyword.
+
+```python
+counts = shelf.read_sql(
+    'SELECT "from", count(*) AS n FROM m WHERE priority >= ? '
+    'GROUP BY "from" ORDER BY n DESC, "from"',
+    (1,),
+    tables={"m": messages},
+)
+for sender, total in counts.rows:
+    print(sender, total)
+```
+
+Start one statement with `SELECT` or `WITH` after optional whitespace. You can join bound tables, use subqueries and nonrecursive common table expressions, group and aggregate. Castle supports a subset of SQLite functions, including `count`, `avg`, `sum`, `min`, `max` and `coalesce`. Use fixed SQL and bind caller input with `?`. Keep aliases and column names under application control. SQL cannot modify the shelf, define schema, open another database, inspect storage tables or span shelves. Use the existing row methods for writes and retries.
+
+`QueryResult.columns` is a tuple of labels in projection order, even for an empty result. Duplicate labels remain distinct by position. `rows` is a tuple of row tuples. Parameters and results (`QueryValue`) are strings, signed 64-bit integers, finite floats or `None`. Boolean columns return integer 0 or 1. Bind 0 or 1 for comparisons. A Python `bool` parameter is invalid. The limits for writing source cells stay unchanged.
+
+Use `get` for the row's typed cells and attachment links. A result belongs to the caller. A later erasure prevents a new query from reading that row, but cannot recall an earlier result.
+
+Each table exposes its user columns in schema order, followed by `__row_id` (text), `__version` (integer) and `__inserted` (integer position within that table). If a user column occupies a metadata name, prepend one underscore to that metadata name until it is free, ignoring ASCII letter case. For example, if the table declares `__INSERTED` and no other conflict, select `__INSERTED, ___inserted` for the user value and the row's position. Other metadata names keep their spelling.
+
+#### Page through an active conversation
+
+Use one table per conversation when the newest arrivals and nearby pages need to be cheap. Each table consumes one shelf entry. Save its ID and the positions at both ends of the displayed rows. Here the newest row comes first.
+
+```python
+bindings = {"m": messages}
+select = "SELECT __inserted, __row_id, __version, body FROM m "
+latest = shelf.read_sql(
+    select + "ORDER BY __inserted DESC LIMIT ?", (50,), tables=bindings
+)
+if latest.rows:
+    newest, oldest = latest.rows[0][0], latest.rows[-1][0]
+    older = shelf.read_sql(
+        select + "WHERE __inserted < ? ORDER BY __inserted DESC LIMIT ?",
+        (oldest, 50),
+        tables=bindings,
+    )
+    arrivals = shelf.read_sql(
+        select + "WHERE __inserted > ? ORDER BY __inserted LIMIT ?",
+        (newest, 50),
+        tables=bindings,
+    )
+```
+
+Advance to the last position actually received in the direction of travel. Positions can have gaps. In the [runnable conversation example](examples/message_history.py), editing the first of six messages uses sequence 7, so the next arrival gets position 8. A delayed message still has a new insertion position even if the sender wrote it yesterday. An edit keeps the original position and changes the version. **Paging forward finds new arrivals only.** Refresh displayed rows to detect edits and deletions. Each call can see newer commits. Use a settled copy for a consistent export across several calls.
+
+For an authored-time range, store UTC milliseconds in an integer column such as `sent_ms`. Bind the inclusive start and exclusive end to `WHERE sent_ms >= ? AND sent_ms < ? ORDER BY sent_ms, __inserted`. The position breaks timestamp ties.
+
+#### Bound the work
+
+Simple position pages use the table's insertion key. In Castle 1.1.0 tests on tables of 512 and 4,096 rows, fetching the latest 50 rows or 50 rows before or after a position took 50 source visits in each case. A date filter returning 50 matches visited all 512 or 4,096 rows.
+
+These counts depend on the query and the data. Erased positions count toward the work limit when the engine visits them. Filtering a shared table by conversation ID can also require a scan. A join can visit the same row many times.
+
+For an expensive range, first find the highest current position with a descending one-row query. Scan up to that position in small intervals using `__inserted > ? AND __inserted <= ?`. Start at zero. Advance to the interval's upper bound even if the date filter finds no rows. Apply the date predicate in every interval and combine the matches in timestamp and position order. The upper bound excludes new arrivals but cannot freeze concurrent edits or removals.
+
+| Per statement | Ceiling |
+| --- | --- |
+| Tables and SQL text | 16 aliases and 64 KiB of UTF-8 SQL |
+| Parameters | 1,000 values and 1 MiB in total, including 16 bytes per value |
+| Result | 1,000 rows, 1,024 columns and 16 MiB including labels and row and value overhead |
+| SQLite values and patterns | 1 MiB per value and 256 bytes per `LIKE` or `GLOB` pattern |
+| Statement complexity | Expression depth of 100 and 50 terms per compound `SELECT` |
+| Engine work | 100,000 source visits, 2 million SQLite instructions and a cooperative 1-second execution deadline |
+
+Use SQL `LIMIT` to request a page. Set `max_rows` between 1 and 1,000 to **refuse** a larger answer, for example if you expect at most one matching row. Failures raise `ConsumerError` without a partial answer.
+
+| Error code | What to check |
+| --- | --- |
+| `request-invalid` | Supply a nonempty dictionary of names and handles from the same client. |
+| `namespace-request-invalid` | Check SQL syntax, aliases, parameter types and count. SQLite can also refuse a statement that exceeds its column, expression, compound, pattern or variable limits. |
+| `namespace-entry-missing` | A bound table was removed. Drop that binding or open the intended table by ID. Every binding must be live, even if the statement does not use it. |
+| `namespace-limit-exceeded` | Reduce the number of aliases or narrow the query to fit the row, byte, work and execution limits. |
+| `namespace-protection-unsupported` | Use a supported SQLite build. Castle must verify memory-only temporary storage for queries. |
+
+The shelf serializes this read with other work on the same owner. A large query can delay a writer. `CallControl` checks cancellation and deadlines before admission, while waiting for the shelf and before delivering the result. Once SQLite starts, the next caller cancellation check comes after execution. The engine deadline limits execution cooperatively. Total call time can be longer.
+
 ### Attach and remove files
 
 Supply `attachments=(Attachment(entry.entry_id, entry.cas_id), ...)` to insert or update. Use file entries on this shelf, for example the result of `shelf.resolve(created.entry_id)` after adding a file. An update appends links. The file supplies the media type and current path. It follows ordinary conversion and indexing independently of the row's search selection. Even unsupported media remain downloadable. Preview belongs to the application.

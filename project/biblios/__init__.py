@@ -6,6 +6,8 @@ call; the CLI is a thin layer over it, and an MCP server follows later.
 
 from importlib.metadata import version as _distribution_version
 
+from castle.tables import QueryResult, QueryValue
+
 from biblios.acceleration import (
     AccelerationStats,
     ResidentShelf,
@@ -136,6 +138,8 @@ __all__ = [
     "Column",
     "Eq",
     "LiveTable",
+    "QueryResult",
+    "QueryValue",
     "Row",
     "RowCursor",
     "RowPage",

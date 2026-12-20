@@ -138,7 +138,7 @@ wheels = [
 
 [[package]]
 name = "biblios"
-version = "2.0.0"
+version = "2.1.0"
 source = { editable = "." }
 dependencies = [
     { name = "castle" },
@@ -159,7 +159,7 @@ dev = [
 
 [package.metadata]
 requires-dist = [
-    { name = "castle", git = "https://github.com/wolfmcnally/castle.git?subdirectory=project&tag=v1.0.1" },
+    { name = "castle", git = "https://github.com/wolfmcnally/castle.git?subdirectory=project&tag=v1.1.0" },
     { name = "conric", git = "https://github.com/wolfmcnally/conric.git?rev=v1.0.1" },
     { name = "drawbridge", git = "https://github.com/wolfmcnally/drawbridge.git?tag=v1.0.1" },
     { name = "palace", git = "https://github.com/wolfmcnally/palace.git?tag=v1.0.1" },
@@ -205,8 +205,8 @@ wheels = [
 
 [[package]]
 name = "castle"
-version = "1.0.1"
-source = { git = "https://github.com/wolfmcnally/castle.git?subdirectory=project&tag=v1.0.1#d3a19c3f2cec8d0a47f33af7b52e2816e28425ef" }
+version = "1.1.0"
+source = { git = "https://github.com/wolfmcnally/castle.git?subdirectory=project&tag=v1.1.0#f1b1090f89c54fc5e4c03fb78905bf193e292e8a" }
 
 [[package]]
 name = "certifi"

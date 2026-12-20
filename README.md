@@ -4,7 +4,7 @@ When a message changes, search should stop quoting the old wording. The other me
 
 Biblios keeps files, live tables and a search index together in a directory called a **shelf**. Edit a row and read the correction immediately. Search hides the old text while it indexes the new version. Search several shelves together as a **stack**, or seal one for read-only use on another machine.
 
-**Before upgrading to Biblios 2.0.0, back up the entire closed shelf and upgrade all clients together.** Rollback requires restoring that backup and can bring back deleted content. See the [upgrade guide](project/RELEASE.md#update-and-uninstall).
+**Back up the entire closed shelf before upgrading.** Moving from 2.0.0 to 2.1.0 requires no migration or reindex. When upgrading from 1.x, update all clients together. Rollback requires restoring the backup and can bring back deleted content. See the [upgrade guide](project/RELEASE.md#update-and-uninstall).
 
 **Removal is permanent, including on older shelves.** It erases the selected history, edited mirrors, index records and last-owned source bytes. Replacement hides the previous content immediately and schedules cleanup.
 
@@ -30,7 +30,7 @@ cd biblios
 ./bin/setup
 ```
 
-Setup installs the locked environment and probes its dependencies. A new installation needs access to GitHub and the Python package index. The library requires the published v1.0.1 tags of Castle, Conric, Drawbridge and Palace. The lockfile records their exact Git commits. An unrelated index package with the same name is not a replacement. See the [standalone package instructions](project/README.md) for a source archive or wheel.
+Setup installs the locked environment and probes its dependencies. A new installation needs access to GitHub and the Python package index. Biblios 2.1.0 requires Castle 1.1.0 and Conric, Drawbridge and Palace 1.0.1. The lockfile records their exact Git commits. An unrelated index package with the same name is not a replacement. See the [standalone package instructions](project/README.md) for a source archive or wheel.
 
 ## Try it
 
@@ -57,6 +57,12 @@ To try live tables with invented data, run the [offline example](project/example
 ```
 
 A shelf can hold many tables. A single entry holds each table's identity. Rows have independent versions. Select which text fields enter the index and pass `include_rows=True` in Python for mixed file and row results. [Live tables](project/ADOPTION.md#live-tables) explains concurrency, search delay and permanent deletion of last-linked attachments.
+
+To page through a conversation while messages arrive, use [read-only SQL](project/ADOPTION.md#query-committed-rows-with-sql) on one shelf. Each query sees committed rows, including fields outside search. Try an edit and a late arrival in a temporary shelf.
+
+```sh
+./bin/python project/examples/message_history.py --page-size 2
+```
 
 ## Prerequisites and limits
 

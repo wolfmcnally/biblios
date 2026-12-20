@@ -1,8 +1,8 @@
 ---
 title: Live tables in Biblios
-date: '2026-12-18'
+date: '2026-12-20'
 status: draft
-scope: Row storage, concurrent edits and search for live tables in a shelf.
+scope: Row storage, concurrent edits, relational reads and search for live tables in a shelf.
 ---
 
 # Live tables in Biblios
@@ -71,6 +71,14 @@ A direct read must see at least the caller's acknowledged write or report unavai
 
 Castle’s table interface stores current typed values, versions, links and compact receipts together. Read and page those rows directly. Palace’s logical text sources allow a stable row key with no filename chunk. Keep ordinary edit work proportional to affected data. Full removal may rebuild a store and must preserve unrelated records.
 
+## Relational reads on one shelf
+
+On 2026-12-20 the operator requested a bounded, parameterized SQL read API for 2.1.0. A reader needs to filter, order, join and summarize committed data before any search worker runs. A query sees one consistent snapshot of the public logical tables the caller binds on a single authorized shelf. Each call takes a fresh snapshot. Keep edits on the existing conditional write and retry interfaces. There is no migration, new grant, cross-shelf query or general connection to a storage database.
+
+For example, a chat client can ask for the newest messages in one conversation, walk backwards from the oldest displayed insertion position and fetch later arrivals after the newest displayed position. Editing an earlier message preserves its position. Use the insertion position within the same table as a cursor across appends. An author's timestamp may repeat or arrive out of order. For a time interval use a common UTC unit, include the start, exclude the end and break ties by position. A position cursor does not freeze edits or removals across calls.
+
+Castle 1.0.1 exposes the schema and committed row pages, including each row's immutable insertion position, ID and current version. The namespace revision alone misses edits. A bounded query can project public rows into SQLite for one call and discard the working data when it finishes. This keeps the storage layout private and avoids another persistent copy or a SQL parser. It also makes the input size matter even for a short result. State the input, work and output bounds, refuse incomplete answers and measure the cost on disposable shelves. Keep search selection and provider access separate from permission to read source columns.
+
 ## Proposed Python API
 
 These names are illustrative. Use typed requests and results underneath the convenience methods. Each operation ID below represents a distinct UUID saved with its original request before dispatch.
@@ -99,7 +107,7 @@ removed = messages.delete(edited.row_id, if_version=edited.version, operation_id
 ```
 
 - **Create and find.** `create_table` returns a handle bound to the table ID and schema revision. `ls` and `stat` identify the table as one entry. Its path can change. A handle never silently follows a different object that later occupies that path.
-- **Read and write.** A row write returns a receipt with shelf ID, table ID, row ID, new version, change sequence and operation ID. `get` returns current fields and version. `select` returns typed rows, a snapshot revision and a continuation token tied to that snapshot and predicate. Refuse an expired token so the caller can restart. Keep arbitrary SQL outside the public contract.
+- **Read and write.** A row write returns a receipt with shelf ID, table ID, row ID, new version, change sequence and operation ID. `get` returns current fields and version. `select` returns typed rows, a snapshot revision and a continuation token tied to that snapshot and predicate. Refuse an expired token so the caller can restart. The [relational read interface](#relational-reads-on-one-shelf) adds a separate query over selected public tables.
 - **Retry and conflict.** Repeating a committed request with the same operation ID and payload returns the original receipt, even if another edit followed it. Reuse with different inputs is an operation conflict. After excision, follow the [existing redaction approach](../project/ADOPTION.md#retain-inspect-and-excise). Keep the operation ID and request digest to detect conflicts, but return a redacted result on an exact retry without recreating the row.
 - **Concurrent writes.** For a fresh request, compare the schema and row versions inside the mutation. A stale edit or delete returns a typed conflict so the caller can reread and decide. Two writers appending or editing different rows need no shared expected shelf revision. Keep the existing `BoundShelf.curate` precondition for existing actions. Give bound clients the same typed row requests and receipts through a separate method.
 - **Table lifecycle.** Reuse `rename`, `move`, `copy` and `remove`. A copy takes one committed snapshot under a new table ID. Make schema changes conditional on the schema revision. Start with fixed columns and a versioned search selection. Defer arbitrary type conversions until their data-preservation semantics are specified.

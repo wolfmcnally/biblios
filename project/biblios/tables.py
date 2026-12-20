@@ -184,6 +184,40 @@ class TableAccess:
         with self._table_access(control) as shelf:
             return LiveTable(self, source.get_table(shelf._handle, table_id))
 
+    def read_sql(
+        self,
+        statement: str,
+        parameters: tuple[source.QueryValue, ...] = (),
+        *,
+        tables: dict[str, LiveTable],
+        max_rows: int = 1000,
+        control: CallControl = CallControl(),
+    ) -> source.QueryResult:
+        """Read one committed snapshot of the named tables on this shelf.
+
+        Map SQL names to live handles opened through this same client. Use
+        positional placeholders for values. An answer larger than max_rows
+        raises ConsumerError. Use ORDER BY and LIMIT to request a page.
+        """
+        with self._table_access(control) as shelf:
+            if type(tables) is not dict or not tables:
+                raise ConsumerError("request-invalid", stage="read")
+            # Bound the copy and owner checks before handing the bindings to Castle.
+            if len(tables) > source.MAX_QUERY_TABLES:
+                raise ConsumerError("namespace-limit-exceeded", stage="read")
+            bindings = {}
+            for name, table in tables.copy().items():
+                if (
+                    type(name) is not str
+                    or type(table) is not LiveTable
+                    or table._owner is not self
+                ):
+                    raise ConsumerError("request-invalid", stage="read")
+                bindings[name] = table.table_id
+            return source.query(
+                shelf._handle, statement, parameters, tables=bindings, max_rows=max_rows
+            )
+
     def row_operation(
         self, operation_id: str, *, control: CallControl = CallControl()
     ) -> RowReceipt | None:

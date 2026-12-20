@@ -1,10 +1,17 @@
-# Biblios 2.0.0 release preparation
+# Biblios 2.1.0 release preparation
 
-Biblios 2.0.0 recovers interrupted shelf writes and lets callers read committed rows even while indexing is offline. A successful removal still permanently erases the selected history and managed copies, including user edits. **Close the shelf and save a separate complete backup before upgrading all clients together.** Read the [upgrade and recovery instructions](project/RELEASE.md#update-and-uninstall) first.
+Biblios 2.1.0 adds [read-only SQL](project/ADOPTION.md#query-committed-rows-with-sql) on live tables. Upgrading from 2.0.0 requires neither migration nor reindexing. **Close the shelf and save a separate complete backup before upgrading.** For an earlier version, follow the [coordinated upgrade and recovery instructions](project/RELEASE.md#update-and-uninstall).
 
 ## Intended artifacts
 
-The v2.0.0 release includes `biblios-2.0.0-py3-none-any.whl`, `biblios-2.0.0.tar.gz` and `SHA256SUMS`. Both packages declare the same Git dependencies. Git and uv fetch public prerequisites. Use Python 3.12 or 3.13 on macOS or Linux. The managed checkout uses Python 3.12. Windows is unqualified. See [installation](project/README.md). The release includes no PyPI upload, hosted documentation, model weights, OCR executable, private configuration or user corpus.
+The planned v2.1.0 artifacts are `biblios-2.1.0-py3-none-any.whl`, `biblios-2.1.0.tar.gz` and `SHA256SUMS`. Both packages declare the same Git dependencies. Git and uv fetch public prerequisites. Use Python 3.12 or 3.13 on macOS or Linux. The managed checkout uses Python 3.12. Windows is unqualified. See [installation](project/README.md). The release includes no PyPI upload, hosted documentation, model weights, OCR executable, private configuration or user corpus.
+
+## Changes in 2.1.0
+
+- Call `Shelf.read_sql` or `BoundShelf.read_sql` with a parameter tuple and a dictionary of live tables opened through that client. The result contains ordered column names and rows from one committed snapshot. It can include fields outside search. The application controls access to those fields.
+- Use the insertion position for [older and newer pages](project/examples/message_history.py), even when timestamps tie or a message arrives late. Refresh existing rows separately for edits and removals. Each call sees a fresh snapshot.
+- The existing insertion key supports simple position pages. Other predicates can require a scan. Excessive work or output refuses the entire answer. A query can delay writes to the same shelf.
+- The SQL interface requires Castle 1.1.0. It adds no persistent copy, grants or command-line commands. Writes, retry receipts, permanent erasure and asynchronous search keep their 2.0.0 behavior.
 
 ## Changes in 2.0.0
 
@@ -16,7 +23,7 @@ The v2.0.0 release includes `biblios-2.0.0-py3-none-any.whl`, `biblios-2.0.0.tar
 
 ## Changes in 1.0.2
 
-Biblios now uses the [1.0.1 releases](#dependency-releases) of Castle, Conric, Drawbridge and Palace. These patches clean up temporary test files and align the configuration dependency across the packages. The offline infrastructure check now removes its generated templates and traces when it exits. The application code, terminal and programmatic search defaults, data formats and configuration are unchanged. Upgrading from 1.0.1 needs no migration or reindex.
+Biblios 1.0.2 used the 1.0.1 releases of [Castle](https://github.com/wolfmcnally/castle/releases/tag/v1.0.1), Conric, Drawbridge and Palace. These patches cleaned up temporary test files and aligned the configuration dependency across the packages. The offline infrastructure check began removing its generated templates and traces on exit. The application code, terminal and programmatic search defaults, data formats and configuration stayed the same. Upgrading from 1.0.1 needed no migration or reindex.
 
 ## Changes in 1.0.1
 
@@ -42,7 +49,7 @@ Distribute a sealed copy for reading. After a move, keep it sealed to search its
 
 | Dependency | Resolved commit | Role |
 | --- | --- | --- |
-| [Castle 1.0.1](https://github.com/wolfmcnally/castle/releases/tag/v1.0.1) | [d3a19c3f2cec8d0a47f33af7b52e2816e28425ef](https://github.com/wolfmcnally/castle/commit/d3a19c3f2cec8d0a47f33af7b52e2816e28425ef) | Namespace, current rows, links and excision |
+| [Castle 1.1.0](https://github.com/wolfmcnally/castle/releases/tag/v1.1.0) | [f1b1090f89c54fc5e4c03fb78905bf193e292e8a](https://github.com/wolfmcnally/castle/commit/f1b1090f89c54fc5e4c03fb78905bf193e292e8a) | Namespace, current rows, [bounded SQL](docs/castle-queries-1.1.0/excerpt.md), links and excision |
 | [Palace 1.0.1](https://github.com/wolfmcnally/palace/releases/tag/v1.0.1) | [9e21ee50df8afc7133bf13a22f105113c9fa7add](https://github.com/wolfmcnally/palace/commit/9e21ee50df8afc7133bf13a22f105113c9fa7add) | Text projections, index disposal and search |
 | [Drawbridge 1.0.1](https://github.com/wolfmcnally/drawbridge/releases/tag/v1.0.1) | [3c47c075839101330b9aa6bd18a857f509794960](https://github.com/wolfmcnally/drawbridge/commit/3c47c075839101330b9aa6bd18a857f509794960) | Document conversion |
 | [Conric 1.0.1](https://github.com/wolfmcnally/conric/releases/tag/v1.0.1) | [6ab4c203b58d7d6c5d12095c2a7fbbb8ec41efff](https://github.com/wolfmcnally/conric/commit/6ab4c203b58d7d6c5d12095c2a7fbbb8ec41efff) | Configuration |

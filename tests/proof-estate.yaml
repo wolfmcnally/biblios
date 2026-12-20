@@ -2572,16 +2572,18 @@ families:
   - project/pyproject.toml
   - project/uv.lock
   tier: changed
-- admission: Ten bounded local scenarios cover current identity, release safety, disclosure,
-    interrupted work and portability. Each uses synthetic data, at most two shelves
-    and offline providers.
+- admission: Synthetic local scenarios exercise row operations, indexing, disposal,
+    portability and the public read boundary. The SQL checks use at most two shelves
+    and one competing writer, with search offline.
   contract: Directory and bound callers share conditional row operations and retry
     outcomes. Erasure releases the last links. Only current selected values reach
     providers and mixed search. Recover work without duplicate dispatch and authenticate
-    transferred source data.
+    transferred source data. A relational read returns one bounded snapshot of the
+    bound source tables with stable insertion positions.
   covers:
   - project/biblios/**
   - project/tests/test_tables.py
+  - project/tests/test_sql.py
   - project/tests/consumer_fixtures.py
   - project/tests/support.py
   - project/pyproject.toml
@@ -2594,14 +2596,18 @@ families:
     the namespace revision or a superseded row from a live neighbor.
   oracle: Compare copied and competing versions, direct provider inputs and retry
     fences, keyed reads, raw managed bytes, interrupted writes, reopened progress
-    and withheld results. Alter an unsearched field in a disposable sealed copy.
+    and withheld results. Alter an unsearched field in a disposable sealed copy. Compare
+    a relational result with known cells, versions and positions and check unchanged
+    inventories on read-only storage.
   replacement_lineage: []
   risk_class: product-contract
   selectors:
   - project/tests/test_tables.py
+  - project/tests/test_sql.py
   source_paths:
   - project/biblios/**
   - project/tests/test_tables.py
+  - project/tests/test_sql.py
   - project/tests/consumer_fixtures.py
   - project/tests/support.py
   - project/pyproject.toml

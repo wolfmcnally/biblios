@@ -1783,6 +1783,66 @@
       "with": "        stage.mkdir(parents=True)\n        root.mkdir(parents=True)\n        yield stage"
     }
   },
+  "pytest:project/tests/test_sql.py::test_aliases_follow_a_single_owner_and_live_identity": {
+    "command": "./bin/test -n 0 'project/tests/test_sql.py::test_aliases_follow_a_single_owner_and_live_identity' -q --tb=short",
+    "defect": "Trust a matching table ID from a different open shelf.",
+    "expect": "DID NOT RAISE",
+    "plant": {
+      "path": "project/biblios/tables.py",
+      "replace": "                    or table._owner is not self\n",
+      "with": ""
+    }
+  },
+  "pytest:project/tests/test_sql.py::test_bound_query_checks_cancellation_before_and_after_execution": {
+    "command": "./bin/test -n 0 'project/tests/test_sql.py::test_bound_query_checks_cancellation_before_and_after_execution' -q --tb=short",
+    "defect": "Ignore the caller's control at the shared read boundary.",
+    "expect": "DID NOT RAISE",
+    "plant": {
+      "path": "project/biblios/tables.py",
+      "replace": "        with self._table_access(control) as shelf:\n            if type(tables) is not dict or not tables:",
+      "with": "        with self._table_access(CallControl()) as shelf:\n            if type(tables) is not dict or not tables:"
+    }
+  },
+  "pytest:project/tests/test_sql.py::test_one_snapshot_and_stable_positions_across_an_append": {
+    "command": "./bin/test -n 0 'project/tests/test_sql.py::test_one_snapshot_and_stable_positions_across_an_append' -q --tb=short",
+    "defect": "Release the admitted reader mutex before the source query.",
+    "expect": "writer crossed the admitted read",
+    "plant": {
+      "path": "project/biblios/tables.py",
+      "replace": "            return source.query(\n                shelf._handle, statement, parameters, tables=bindings, max_rows=max_rows\n            )",
+      "with": "        return source.query(\n            shelf._handle, statement, parameters, tables=bindings, max_rows=max_rows\n        )"
+    }
+  },
+  "pytest:project/tests/test_sql.py::test_query_limits_refuse_the_whole_answer_without_effects": {
+    "command": "./bin/test -n 0 'project/tests/test_sql.py::test_query_limits_refuse_the_whole_answer_without_effects' -q --tb=short",
+    "defect": "Drop the caller's stricter answer bound when dispatching a read.",
+    "expect": "DID NOT RAISE",
+    "plant": {
+      "path": "project/biblios/tables.py",
+      "replace": "            return source.query(\n                shelf._handle, statement, parameters, tables=bindings, max_rows=max_rows\n            )",
+      "with": "            return source.query(\n                shelf._handle, statement, parameters, tables=bindings\n            )"
+    }
+  },
+  "pytest:project/tests/test_sql.py::test_query_projects_committed_cells_before_search": {
+    "command": "./bin/test -n 0 'project/tests/test_sql.py::test_query_projects_committed_cells_before_search' -q --tb=short",
+    "defect": "Bind already escaped text instead of the original parameter.",
+    "expect": "lost a bound value or joined the wrong rows",
+    "plant": {
+      "path": "project/biblios/tables.py",
+      "replace": "            return source.query(\n                shelf._handle, statement, parameters, tables=bindings, max_rows=max_rows\n            )",
+      "with": "            escaped = tuple(v.replace(\"'\", \"''\") if isinstance(v, str) else v for v in parameters)\n            return source.query(\n                shelf._handle, statement, escaped, tables=bindings, max_rows=max_rows\n            )"
+    }
+  },
+  "pytest:project/tests/test_sql.py::test_sealed_query_reads_unindexed_fields_without_changing_the_transfer": {
+    "command": "./bin/test -n 0 'project/tests/test_sql.py::test_sealed_query_reads_unindexed_fields_without_changing_the_transfer' -q --tb=short",
+    "defect": "Request write admission for a read on a sealed shelf.",
+    "expect": "SealedShelfError",
+    "plant": {
+      "path": "project/biblios/tables.py",
+      "replace": "        with self._table_access(control) as shelf:\n            if type(tables) is not dict or not tables:",
+      "with": "        with self._table_access(control, write=True) as shelf:\n            if type(tables) is not dict or not tables:"
+    }
+  },
   "pytest:project/tests/test_stack.py::test_dead_entry_hit_is_refused_and_reported_by_shelf": {
     "command": "./bin/test -n 0 'project/tests/test_stack.py::test_dead_entry_hit_is_refused_and_reported_by_shelf' -q",
     "defect": "Drop stale candidate diagnostics during the merged retrieval.",

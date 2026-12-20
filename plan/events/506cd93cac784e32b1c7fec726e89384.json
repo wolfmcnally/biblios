@@ -1,0 +1,10 @@
+{
+  "from": null,
+  "id": "506cd93cac784e32b1c7fec726e89384",
+  "owner": null,
+  "phase": "relational-shelf-reads",
+  "previous": null,
+  "reason": "New phase; not a claim or acceptance",
+  "state": "not-started",
+  "writer": "biblios-acid"
+}

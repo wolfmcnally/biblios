@@ -1,16 +1,20 @@
-# Biblios 2.0.0 release and upgrade guide
+# Biblios 2.1.0 release and upgrade guide
 
-Biblios 2.0.0 recovers interrupted changes on a local shelf and preserves user edits when it displaces an older mirror. Source changes are visible directly before search catches up. Removal still permanently erases selected history and managed copies. Upgrade all clients together. Python 3.12 and 3.13 are supported on macOS and Linux. Windows and other Python versions are unqualified. Keep original documents and try the update on a disposable copy first.
+Biblios 2.1.0 adds [read-only SQL](ADOPTION.md#query-committed-rows-with-sql) to directory and bound shelves. Filter, join and summarize committed rows while search is offline. Page by insertion position across new arrivals. One query sees a single snapshot on one shelf and returns a complete, bounded result. The application controls which tables a reader can access. Every source column in those tables is available to that reader.
+
+Python 3.12 and 3.13 are supported on macOS and Linux. Windows and other Python versions are unqualified. Keep original documents and try the update on a disposable copy first.
 
 ## Install and use
 
-See README.md for a source-checkout installation, command help and a hermetic example. Git and uv are prerequisites because the four substrate libraries are pinned to their published v1.0.1 tags. The lockfile records the exact resolved commits. A generic package with the same name on an index is not a substitute. The wheel records the same Git requirements, so installers need Git and access to GitHub as well as the Python package index.
+See README.md for a source-checkout installation, command help and an offline example. Git and uv are prerequisites. Biblios pins Castle 1.1.0 and Conric, Drawbridge and Palace 1.0.1. The lockfile records the exact resolved commits. A generic package with the same name on an index is not a substitute. The wheel records the same Git requirements, so installers need Git and access to GitHub as well as the Python package index.
 
 The CLI keeps its 25 commands, including `cleanup-status` and `drain-cleanup`. To retry a tag change or a reconciliation after a lost reply, save the original request and supply `--operation-id` on the first call and every retry. The library also supports live tables, mixed search and explicit historical excision. MCP is not included. See [ADOPTION.md](ADOPTION.md).
 
 ## Update and uninstall
 
-**Moving from 1.0.2 to 2.0.0 requires a coordinated upgrade.** Existing shelf data, Python entry points and CLI defaults carry forward. Older clients can write to upgraded shelves without observing the new recovery records or preserving edited mirrors correctly.
+**Moving from 2.0.0 to 2.1.0 requires no shelf migration or reindex.** Install the package with its pinned Castle 1.1.0 dependency. Retain the same Python minor version. Existing Python calls, CLI defaults, storage, retry and permanent erasure rules stay the same. The [example](examples/message_history.py) uses only a temporary shelf.
+
+**Moving from 1.x to 2.x requires a coordinated upgrade.** Existing shelf data, Python entry points and CLI defaults carry forward. Older clients can write to upgraded shelves without observing the new recovery records or preserving edited mirrors correctly.
 
 1. Stop every writer and reader, including background workers. Keep a complete, independent backup of the closed shelf with all mirrors, receipts, pending work and history. For separate roots preserve the entire binding together and retain the original requests. Keep your package versions, original paths and Python minor version.
 2. Install the new package separately. Try it on a disposable copy first. Keep the same storage layout for writes. Check the [storage requirements](ADOPTION.md#storage-and-release-limits). No separate migration command is needed. A writable open can finish interrupted operations.

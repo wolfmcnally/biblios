@@ -70,6 +70,31 @@ Read rows immediately. Only the selected text reaches the row index. Pass `inclu
 
 Attach an existing shelf file by entry ID and exact content address. Files follow their own conversion and search rules. Unsupported media stay downloadable. Removing a row, table or containing directory **also removes the files whose last links disappear**, even at other paths. A second file entry can preserve the same bytes independently. Applications handle previews.
 
+### Read recent messages while writers append
+
+Use `read_sql` on a shelf to read current rows before search catches up. Give each table a name for the query. Bind values separately. For example, to show the last 50 arrivals in the table above, newest first, use the insertion position.
+
+```python
+latest = shelf.read_sql(
+    "SELECT __inserted, __version, body FROM m "
+    "ORDER BY __inserted DESC LIMIT ?",
+    (50,),
+    tables={"m": messages},
+)
+for position, version, body in latest.rows:
+    print(position, version, body)
+```
+
+Save the table ID and both end positions. To fetch older messages, add `WHERE __inserted < ?` before the descending order. For new arrivals, use `WHERE __inserted > ? ORDER BY __inserted`. Bind the saved position first, then the page size. A message can arrive late even if its author sent it yesterday. Refresh existing rows separately to see edits and removals.
+
+Each query sees one committed snapshot. You can join, filter or summarize several tables opened through that same shelf. Every bound column is readable, even if you excluded it from search. A query cannot change data or read across a stack.
+
+One table per conversation lets ordinary pages use the insertion key. Filtering a shared table by conversation or time can take more work. An oversized query fails without returning a partial answer. Narrow its position range or ask for a smaller page. Use the Python example from the repository root to see both directions, an edit, a late arrival and a time interval.
+
+```sh
+./bin/python project/examples/message_history.py --page-size 2
+```
+
 ## The index lags
 
 Curation commits the source bytes and listing first. You can read them immediately. Call `shelf.reconcile(settings)` to discover changes, convert new material and update the index. Biblios starts with smaller files and publishes each entry independently. A copy made through Biblios gets its own first mirror on reconciliation. A rename changes the indexed filename. A direct mirror edit belongs to you. Name the entry with `entry_ids=[entry_id]` or use `sweep=True` to find unobserved edits across the shelf.

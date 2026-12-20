@@ -1,0 +1,11 @@
+{
+  "claim": "folded:22d74a0d7bcb9e17e65c1391bf7737758664bdd2888aa6734b26e9f697d96ec6",
+  "from": "not-started",
+  "id": "4f63336ba25a45f3a22ffae3aa032dda",
+  "owner": "biblios-acid",
+  "phase": "relational-shelf-reads",
+  "previous": "506cd93cac784e32b1c7fec726e89384",
+  "reason": "The operator approved bounded read-only SQL on one authorized shelf and assigned one implementation owner through private qualification.",
+  "state": "in-progress",
+  "writer": "biblios-acid"
+}
