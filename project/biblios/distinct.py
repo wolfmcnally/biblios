@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from biblios.control import CallControl, ConsumerError, controlled
+from biblios.row_index import RowHit, is_row_path
 
 if TYPE_CHECKING:
     from palace.prepared import DistinctOutcome
@@ -37,13 +38,14 @@ class SourceCandidate:
 
 @dataclass(frozen=True, slots=True)
 class DistinctSources:
-    """One result per source: the search's ``limit`` then counts sources, not chunks.
+    """One result per source. The search's ``limit`` then counts sources.
 
     ``key`` maps a candidate to its source key, or ``None`` to reject it (for example a
     version the caller does not accept). It is called once per walked candidate of a
     served entry, duplicates included, after Palace's snapshot has closed, and should be
     fast and free of side effects. The default is one source per entry,
-    ``"<shelf_id>/<entry_id>"``.
+    ``"<shelf_id>/<entry_id>"``. With ``include_rows=True``, each live row is a
+    separate source. Only file candidates go to ``key``.
     """
 
     key: Callable[[SourceCandidate], str | None] | None = None
@@ -126,6 +128,13 @@ class _Selection:
     def key(self, hit, evidence) -> str | None:
         shelf, raw, ident = self.locate(hit)
         check = self.checks[shelf.shelf_id]
+        if evidence is None:
+            return None
+        if is_row_path(evidence.path):
+            row = check.hit(raw, "applied", evidence)
+            if row is None:
+                return None
+            return f"row:{row.shelf_id}/{row.table_id}/{row.row_id}"
         entry_id = Path(raw.path).stem
         if entry_id not in check._verified:
             check._verified[entry_id] = check._verify(entry_id)
@@ -155,6 +164,8 @@ class _Selection:
             raise ConsumerError("callback-failed", stage="search")
         if group is None:
             return None
+        if check.rows.include:
+            group = "file:" + group
         if group in self.kept:
             return group  # a duplicate of a selected source: no per-hit check is needed
         served = check.hit(raw, "applied", evidence)
@@ -164,17 +175,22 @@ class _Selection:
         self.served[ident] = served
         return group
 
-    def assemble(self, hits, status) -> list[Hit]:
+    def assemble(self, hits, status, evidence) -> list[Hit | RowHit]:
         """Each selected hit, re-judged at assembly; a withheld one is not refilled."""
-        answered: list[Hit] = []
-        for hit in hits:
-            shelf, _raw, ident = self.locate(hit)
-            served = self.checks[shelf.shelf_id].recheck(
-                replace(self.served[ident], rerank_status=status)
-            )
+        from biblios.search import Hit
+
+        answered: list[Hit | RowHit] = []
+        for hit, proof in zip(hits, evidence or (), strict=True):
+            shelf, raw, ident = self.locate(hit)
+            check = self.checks[shelf.shelf_id]
+            if is_row_path(proof.path):
+                # A later file key may have changed this row since selection.
+                served = check.hit(raw, status, proof)
+            else:
+                served = check.recheck(replace(self.served[ident], rerank_status=status))
             if served is not None:
                 answered.append(served)
-        survivors = {(hit.shelf_id, hit.entry_id) for hit in answered}
+        survivors = {(hit.shelf_id, hit.entry_id) for hit in answered if isinstance(hit, Hit)}
         for shelf_id, check in self.checks.items():
             check._served = {
                 entry_id: stage

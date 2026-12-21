@@ -1,0 +1,15 @@
+{
+  "acceptance": {
+    "path": ".kickoff/runs/run.Kbt1LlU7/closure.json",
+    "sha256": "0fb667aa4837da0905a4b9fa1d56a9822e84c5175375fd98444dd3f4a603bf49"
+  },
+  "claim": "folded:eb698c81e238e98a0a0d92f8dd779ebe72cfbdcc5a798cec712316679cd0bd65",
+  "from": "in-progress",
+  "id": "9af102b47f8645faae75a23f646ec39b",
+  "owner": "biblios-acid",
+  "phase": "mixed-source-search",
+  "previous": "bc0e54aed9da4245b6a1d60158441fb4",
+  "reason": "Local installed checks and the repository suite verified explicitly declared literal row inputs and grouped results beside existing files. Usability and release remain separate.",
+  "state": "completed",
+  "writer": "biblios-acid"
+}

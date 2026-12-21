@@ -22,14 +22,24 @@ from typing import TYPE_CHECKING, Literal
 import sqlite_vec
 from castle import tables as source
 from castle.namespace import NamespaceError
-from palace.index import call_scope, commit_plan, plan_text_source
+from palace.index import (
+    EmbeddingRepresentation,
+    call_scope,
+    commit_plan,
+    plan_text_source,
+    with_embedding_inputs,
+)
+from palace.index import IndexError as PalaceIndexError
 from palace.index.embedder import Embedder
 from palace.index.embedder_config import identity_for, load_embedder_config
+from palace.index.file_vectors import committed_input_digest
+from palace.index.representation import has_input_evidence, parse_representation
 from palace.rerank import RerankStatus
 from palace.writer_lock import WriterLockTimeout, writer_lock
 
 from biblios import cleanup
 from biblios.control import CallControl, ConsumerError, provider_outcome
+from biblios.pipeline import literal_inputs
 from biblios.progress import EMBED_SLICE, indexed_path_exists, read_only_index, store_built
 
 if TYPE_CHECKING:
@@ -39,6 +49,10 @@ if TYPE_CHECKING:
 
 def path(tid: str, key: str) -> str:
     return f"rows/{tid}/{key}"
+
+
+def is_row_path(logical_path: str | None) -> bool:
+    return logical_path is not None and logical_path.startswith("rows/")
 
 
 def install(shelf: Shelf) -> None:
@@ -390,10 +404,7 @@ def _identity(shelf: Shelf):
 
     local_backend(shelf.palace_store)
     require_identity(shelf)
-    config = load_embedder_config(shelf.palace_store)
-    if config.representation is not None:
-        raise ConsumerError("representation-mismatch", stage="index")
-    return identity_for(config)
+    return identity_for(load_embedder_config(shelf.palace_store))
 
 
 def _current(shelf: Shelf, job: _Job) -> tuple[source.Table, source.Row] | None:
@@ -416,7 +427,7 @@ def _current(shelf: Shelf, job: _Job) -> tuple[source.Table, source.Row] | None:
         raise
 
 
-def _plan(shelf: Shelf, job: _Job, current, root: str | None = None):
+def _plan(shelf: Shelf, job: _Job, current, identity, root: str | None = None):
     table, row = current
     selected = set(table.searchable)
     fields = []
@@ -429,15 +440,20 @@ def _plan(shelf: Shelf, job: _Job, current, root: str | None = None):
                 fields.append(f"{column.name}: {text}")
     if not fields:
         return None
-    return plan_text_source(
+    plan = plan_text_source(
         watch_root=Path(root) if root else shelf.mirror_root.resolve(),
         path=job.path,
         text="\n".join(fields),
     )
+    representation = parse_representation(identity.convention)
+    if representation is None:
+        return plan
+    # A logical row has no closing filename, even when it spans several parts.
+    return with_embedding_inputs(plan, representation=representation, inputs=literal_inputs(plan))
 
 
 def _part(identity, chunk_id: str, inputs: str, vector: bytes) -> str:
-    # Bind the exact input (including the disclosable logical path), model,
+    # Bind the exact input (including the logical path only for default inputs), model,
     # position and body identity to the vector returned for this part.
     return hashlib.sha256(
         json.dumps(
@@ -498,6 +514,9 @@ def _confirmed(conn, identity, job: _Job, plan) -> bool:
         "SELECT watch_root,kind,file_hash FROM files WHERE path=?", (job.path,)
     ).fetchall() != [(plan.watch_root, "text", plan.file_row.file_hash)]:
         return False
+    supplied = parse_representation(identity.convention) is not None
+    if supplied and not has_input_evidence(conn):
+        return False
     parts = []
     rows = conn.execute(
         "SELECT watch_root,chunk_id,section_index,window_index,body,body_hash,heading,kind,"
@@ -520,7 +539,22 @@ def _confirmed(conn, identity, job: _Job, plan) -> bool:
             "text",
         ) or not isinstance(stored[-1], bytes):
             return False
-        parts.append(_part(identity, row.chunk_id, _text_digest(plan.embed_inputs[i]), stored[-1]))
+        digest = _text_digest(plan.embed_inputs[i])
+        if supplied:
+            try:
+                recorded = committed_input_digest(
+                    conn,
+                    chunk_id=row.chunk_id,
+                    path=job.path,
+                    heading=None,
+                    body=row.body,
+                    supplied=True,
+                )
+            except PalaceIndexError:
+                return False
+            if recorded != digest:
+                return False
+        parts.append(_part(identity, row.chunk_id, digest, stored[-1]))
     return len(parts) == len(plan.rows) and json.dumps(parts) == job.proof
 
 
@@ -580,7 +614,7 @@ def prune(shelf: Shelf, limit: int) -> None:
                 if job.tid in discovering:
                     continue
                 raise cleanup._recovery()
-            plan = _plan(shelf, job, current)
+            plan = _plan(shelf, job, current, identity)
             if conn and _confirmed(conn, identity, job, plan):
                 job = _settled(job, plan is not None)
             else:
@@ -634,7 +668,7 @@ def _prepare(shelf: Shelf, identity, control: CallControl, *, sweep: bool) -> No
                         current = _current(shelf, job)
                         if not current:
                             raise cleanup._recovery()
-                        plan = _plan(shelf, job, current)
+                        plan = _plan(shelf, job, current, identity)
                         if not _confirmed(conn, identity, job, plan):
                             pending.append(
                                 replace(
@@ -693,7 +727,7 @@ def _start(shelf: Shelf, job: _Job, identity, retire: list[_Job]):
             job = _record(db, job.tid, job.key)
         if job.since is None:
             return None
-    plan = _plan(shelf, job, current)
+    plan = _plan(shelf, job, current, identity)
     if job.proof or plan is None:
         with _snapshot(shelf) as conn:
             if _confirmed(conn, identity, job, plan):
@@ -855,6 +889,7 @@ def reconcile(
     retry_uncertain: bool,
     sweep: bool,
     control: CallControl,
+    literal_representation: EmbeddingRepresentation | None = None,
     drain: bool = False,
     should_yield: Callable[[], bool] | None = None,
 ) -> RowBatch:
@@ -880,6 +915,14 @@ def reconcile(
                 control.check("index")
                 shelf._refuse_if_sealed()
                 identity = _identity(shelf)
+                # Only dispatch needs the caller's explicit declaration. Reads and
+                # cleanup reproduce the inputs using the verified store identity.
+                expected = parse_representation(identity.convention)
+                if (
+                    type(literal_representation) is not type(expected)
+                    or literal_representation != expected
+                ):
+                    raise ConsumerError("representation-mismatch", stage="index")
                 index.enter_context(cleanup.writer(shelf.root))
             _prepare(shelf, identity, control, sweep=sweep)
         with cleanup.locked(shelf, control, "index"):
@@ -974,7 +1017,7 @@ def problems(shelf: Shelf) -> tuple[str, ...]:
                             ):
                                 return ("row coverage incomplete",)
                             root = actual.get(job.path) if shelf.sealed else None
-                            plan = _plan(shelf, job, (table, change.row), root)
+                            plan = _plan(shelf, job, (table, change.row), identity, root)
                             if plan:
                                 expected.add(job.path)
                             if job.state != ("indexed" if plan else "retired") or not _confirmed(
@@ -1053,7 +1096,9 @@ def _outcome(shelf: Shelf, receipt: RowReceipt) -> RowWait:
     identity = _identity(shelf)
     with _snapshot(shelf) as conn:
         found = conn.execute("SELECT watch_root FROM files WHERE path=?", (job.path,)).fetchone()
-        plan = _plan(shelf, job, (table, current), found[0] if shelf.sealed and found else None)
+        plan = _plan(
+            shelf, job, (table, current), identity, found[0] if shelf.sealed and found else None
+        )
         if not _confirmed(conn, identity, job, plan):
             return RowWait("failed", "index-incomplete")
     return RowWait("indexed" if plan is not None else "retired")
@@ -1093,7 +1138,15 @@ def _due(shelf: Shelf) -> bool:
 class RowWorker:
     """Opt-in coalescing service. Exiting signals cancellation and drains the active call."""
 
-    def __init__(self, owner: TableAccess, embedder: Embedder, *, limit: int, coalesce: float):
+    def __init__(
+        self,
+        owner: TableAccess,
+        embedder: Embedder,
+        *,
+        limit: int,
+        coalesce: float,
+        literal_representation: EmbeddingRepresentation | None = None,
+    ):
         if (
             type(limit) is not int
             or not 1 <= limit <= 1024
@@ -1103,6 +1156,7 @@ class RowWorker:
             raise ConsumerError("request-invalid", stage="index")
         self.owner = owner
         self.embedder = embedder
+        self.literal_representation = literal_representation
         self.limit = limit
         self.coalesce = coalesce
         self.failure: str | None = None
@@ -1154,7 +1208,10 @@ class RowWorker:
                         if not _due(shelf):
                             continue
                     batch = self.owner.reconcile_rows(
-                        embedder=self.embedder, limit=self.limit, control=control
+                        embedder=self.embedder,
+                        literal_representation=self.literal_representation,
+                        limit=self.limit,
+                        control=control,
                     )
                     self.failure = None
                     if batch.processed == self.limit:
@@ -1207,7 +1264,9 @@ def _approved(shelf: Shelf, evidence) -> tuple[_Job, int, int] | None:
     current = _current(shelf, job)
     if not current or not evidence.watch_root:
         return None
-    plan = _plan(shelf, job, current, evidence.watch_root if shelf.sealed else None)
+    plan = _plan(
+        shelf, job, current, evidence.identity, evidence.watch_root if shelf.sealed else None
+    )
     if (
         not plan
         or evidence.watch_root != plan.watch_root

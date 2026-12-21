@@ -16,6 +16,7 @@ from biblios import cleanup
 from biblios.control import CallControl, ConsumerError
 
 if TYPE_CHECKING:
+    from palace.index import EmbeddingRepresentation
     from palace.index.embedder import Embedder
 
     from biblios.row_index import RowBatch, RowWait, RowWorker
@@ -81,18 +82,25 @@ class TableAccess:
         self,
         *,
         embedder: Embedder,
+        literal_representation: EmbeddingRepresentation | None = None,
         limit: int = 64,
         retry_uncertain: bool = False,
         sweep: bool = False,
         control: CallControl = CallControl(),
     ) -> RowBatch:
-        """Index a fair batch. Retry ambiguous dispatches only by explicit request."""
+        """Index a fair batch. Retry ambiguous dispatches only by explicit request.
+
+        For a custom selector, supply its exact representation to declare that
+        every row part embeds its literal body. Rows have no filename part.
+        Omit this argument for the ordinary Palace text convention.
+        """
         from biblios import row_index
 
         with self._table_access(control, write=True, service=True, recover=sweep is True) as shelf:
             return row_index.reconcile(
                 shelf,
                 embedder,
+                literal_representation=literal_representation,
                 limit=limit,
                 retry_uncertain=retry_uncertain,
                 sweep=sweep,
@@ -108,12 +116,23 @@ class TableAccess:
         return row_index.wait(self, receipt, timeout, control)
 
     def row_worker(
-        self, *, embedder: Embedder, limit: int = 64, coalesce: float = 0.25
+        self,
+        *,
+        embedder: Embedder,
+        literal_representation: EmbeddingRepresentation | None = None,
+        limit: int = 64,
+        coalesce: float = 0.25,
     ) -> RowWorker:
-        """Create a context manager for an optional resident row indexer."""
+        """Start a resident indexer on entry, with the input rules of reconcile_rows."""
         from biblios.row_index import RowWorker
 
-        return RowWorker(self, embedder, limit=limit, coalesce=coalesce)
+        return RowWorker(
+            self,
+            embedder,
+            literal_representation=literal_representation,
+            limit=limit,
+            coalesce=coalesce,
+        )
 
     def create_table(
         self,

@@ -21,7 +21,7 @@ from biblios.control import CallControl, ConsumerError, controlled
 from biblios.entries import Entry
 from biblios.errors import BibliosError, UndeclaredEmbedderError
 from biblios.progress import index_status
-from biblios.row_index import RowCheck, RowHit
+from biblios.row_index import RowCheck, RowHit, is_row_path
 from biblios.shelf import Shelf
 
 if TYPE_CHECKING:
@@ -147,7 +147,7 @@ def search(
     """``_vector_cache`` and ``_distinct`` are internal to the bound seam
     (:meth:`biblios.consumer.BoundShelf.search` passes its admitted acceleration and its
     fenced distinct request)."""
-    _check_mode(include_rows, _distinct)
+    _check_mode(include_rows)
     store = shelf.palace_store
     local_backend(store)
     if not embedder_config_path(store).exists():
@@ -213,8 +213,8 @@ def search(
     )
 
 
-def _check_mode(include_rows: bool, distinct) -> None:
-    if type(include_rows) is not bool or (include_rows and distinct is not None):
+def _check_mode(include_rows: bool) -> None:
+    if type(include_rows) is not bool:
         raise ConsumerError("request-invalid", stage="search")
 
 
@@ -306,7 +306,7 @@ def _execute(
             refused += 1
             if path:
                 target = stores[store.resolve()]
-                if path.startswith("rows/"):
+                if is_row_path(path):
                     target.withhold_row(path)
                 else:
                     target.damaged(Path(path).stem, status)
@@ -330,7 +330,7 @@ def _execute(
         # under one shelf view, after all ranking and grouping callbacks.
         stack.enter_context(_locked_members(members, control))
         if selection is not None:
-            hits = selection.assemble(ranked.hits, ranked.status)
+            hits = selection.assemble(ranked.hits, ranked.status, ranked.evidence)
             report = _distinct_report(ranked.distinct, len(hits), limit, refused)
         else:
             hits = []
@@ -666,7 +666,7 @@ class _ServingCheck:
     def admit(self, evidence) -> bool:
         if not evidence.path:
             return False
-        if evidence.path.startswith("rows/"):
+        if is_row_path(evidence.path):
             if self.rows.admit(evidence):
                 return True
             self.withhold_row(evidence.path)
@@ -717,7 +717,7 @@ class _ServingCheck:
     def hit(self, hit, status: RerankStatus, evidence) -> Hit | RowHit | None:
         # Palace expands returned paths under the recorded root. Route by
         # the logical path from the retrieval snapshot, including on copies.
-        if evidence and evidence.path and evidence.path.startswith("rows/"):
+        if evidence and is_row_path(evidence.path):
             row_hit = self.rows.hit(hit, status, evidence)
             if row_hit is None:
                 self.withhold_row(evidence.path)

@@ -1,0 +1,11 @@
+{
+  "claim": "folded:eb698c81e238e98a0a0d92f8dd779ebe72cfbdcc5a798cec712316679cd0bd65",
+  "from": "not-started",
+  "id": "bc0e54aed9da4245b6a1d60158441fb4",
+  "owner": "biblios-acid",
+  "phase": "mixed-source-search",
+  "previous": "50f0f3c6e57a4f17a59de0396ab275a3",
+  "reason": "The operator assigned one library owner to qualify mixed search for an existing input representation on synthetic data, with local delivery only.",
+  "state": "in-progress",
+  "writer": "biblios-acid"
+}

@@ -126,7 +126,7 @@ class Stack:
 
         ``_vector_cache`` and ``_distinct`` are internal to the bound seam
         (:meth:`BoundStack.search`); an unbuilt member is not searched and has no route."""
-        _check_mode(include_rows, _distinct)
+        _check_mode(include_rows)
         for shelf in self._shelves:
             local_backend(shelf.palace_store)
         status = self._status(include_rows=include_rows)

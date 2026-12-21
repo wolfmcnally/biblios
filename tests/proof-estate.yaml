@@ -2574,16 +2574,22 @@ families:
   tier: changed
 - admission: Synthetic local scenarios exercise row operations, indexing, disposal,
     portability and the public read boundary. The SQL checks use at most two shelves
-    and one competing writer, with search offline.
+    and one competing writer, with search offline. Four mixed cases exercise a file
+    and at most two rows per scenario with local providers, one worker handshake and
+    one stored digest fault.
   contract: Directory and bound callers share conditional row operations and retry
     outcomes. Erasure releases the last links. Only current selected values reach
     providers and mixed search. Recover work without duplicate dispatch and authenticate
     transferred source data. A relational read returns one bounded snapshot of the
-    bound source tables with stable insertion positions.
+    bound source tables with stable insertion positions. A matching explicit input
+    policy embeds literal row parts. Mixed grouping keeps the best eligible part per
+    row alongside grouped files.
   covers:
   - project/biblios/**
   - project/tests/test_tables.py
   - project/tests/test_sql.py
+  - project/tests/test_mixed_search.py
+  - project/tests/test_distinct.py
   - project/tests/consumer_fixtures.py
   - project/tests/support.py
   - project/pyproject.toml
@@ -2598,16 +2604,20 @@ families:
     fences, keyed reads, raw managed bytes, interrupted writes, reopened progress
     and withheld results. Alter an unsearched field in a disposable sealed copy. Compare
     a relational result with known cells, versions and positions and check unchanged
-    inventories on read-only storage.
+    inventories on read-only storage. Check ordered literal payloads, independent
+    stored digests, one rank pass, distinct winners and fresh assembly after an edit.
   replacement_lineage: []
   risk_class: product-contract
   selectors:
   - project/tests/test_tables.py
   - project/tests/test_sql.py
+  - project/tests/test_mixed_search.py
   source_paths:
   - project/biblios/**
   - project/tests/test_tables.py
   - project/tests/test_sql.py
+  - project/tests/test_mixed_search.py
+  - project/tests/test_distinct.py
   - project/tests/consumer_fixtures.py
   - project/tests/support.py
   - project/pyproject.toml

@@ -20,5 +20,6 @@ Definitions and canonical lifecycle state live in `phases/` and `events/`. The o
 - [Permanent removal](phases/owned-data-excision.md), full removal of owned data and batched cleanup of superseded versions on all supported shelves.
 - [Live tables](phases/searchable-live-tables.md), typed rows, attachment ownership and opt-in row search on shelves and stacks.
 - [Read committed tables with SQL](phases/relational-shelf-reads.md), bounded relational queries on one shelf.
+- [Search live rows and grouped files](phases/mixed-source-search.md), literal row inputs and distinct results on an existing shelf.
 
 Read the target definition, its brief references and actual dependencies before phase work; use the repository's supported custody and review workflow. Product code lives in `project/biblios/`, tests in `project/tests/`, and installation instructions in [the README](../README.md).

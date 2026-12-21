@@ -1577,6 +1577,46 @@
       "with": "    return retained"
     }
   },
+  "pytest:project/tests/test_mixed_search.py::test_distinct_keeps_the_winning_part_of_each_row": {
+    "command": "./bin/test -n 0 'project/tests/test_mixed_search.py::test_distinct_keeps_the_winning_part_of_each_row' -q --tb=short",
+    "defect": "Keep a file rejected by the caller under its default source key.",
+    "expect": "row and file eligibility crossed",
+    "plant": {
+      "path": "project/biblios/distinct.py",
+      "replace": "        if group is None:\n            return None\n        if check.rows.include:",
+      "with": "        if group is None:\n            group = entry_id\n        if check.rows.include:"
+    }
+  },
+  "pytest:project/tests/test_mixed_search.py::test_literal_rows_follow_committed_edits_beside_a_file": {
+    "command": "./bin/test -n 0 'project/tests/test_mixed_search.py::test_literal_rows_follow_committed_edits_beside_a_file' -q --tb=short",
+    "defect": "Accept every supplied representation of the same type regardless of its implementation.",
+    "expect": "missing or incompatible row policy reached the provider",
+    "plant": {
+      "path": "project/biblios/row_index.py",
+      "replace": "                    or literal_representation != expected\n",
+      "with": ""
+    }
+  },
+  "pytest:project/tests/test_mixed_search.py::test_literal_worker_rechecks_stored_input_before_reporting_coverage": {
+    "command": "./bin/test -n 0 'project/tests/test_mixed_search.py::test_literal_worker_rechecks_stored_input_before_reporting_coverage' -q --tb=short",
+    "defect": "Accept any well-formed stored input digest regardless of the intended text.",
+    "expect": "row coverage ignored the stored embedding input",
+    "plant": {
+      "path": "project/biblios/row_index.py",
+      "replace": "            if recorded != digest:",
+      "with": "            if not recorded:"
+    }
+  },
+  "pytest:project/tests/test_mixed_search.py::test_mixed_selection_rechecks_row_version_after_the_file_key": {
+    "command": "./bin/test -n 0 'project/tests/test_mixed_search.py::test_mixed_selection_rechecks_row_version_after_the_file_key' -q --tb=short",
+    "defect": "Read a row without requiring the revision whose projection is being served.",
+    "expect": "grouped assembly served an obsolete row version",
+    "plant": {
+      "path": "project/biblios/row_index.py",
+      "replace": "        row = source.get_row(shelf._handle, job.tid, job.rid, if_version=job.version)",
+      "with": "        row = source.get_row(shelf._handle, job.tid, job.rid)"
+    }
+  },
   "pytest:project/tests/test_progress.py::test_a_late_mark_is_visible_to_status_before_the_next_pass": {
     "command": "./bin/test -n 0 'project/tests/test_progress.py::test_a_late_mark_is_visible_to_status_before_the_next_pass' -q --tb=short",
     "defect": "Ignore the outstanding queue while reporting writable status.",
