@@ -1,6 +1,8 @@
-# Biblios 2.1.0 release and upgrade guide
+# Biblios 2.2.0 release and upgrade guide
 
-Biblios 2.1.0 adds [read-only SQL](ADOPTION.md#query-committed-rows-with-sql) to directory and bound shelves. Filter, join and summarize committed rows while search is offline. Page by insertion position across new arrivals. One query sees a single snapshot on one shelf and returns a complete, bounded result. The application controls which tables a reader can access. Every source column in those tables is available to that reader.
+Biblios 2.2.0 lets bound shelves and stacks [group files and live rows](ADOPTION.md#ask-for-one-result-per-source) in one ranked answer. Combine `include_rows=True` with `distinct=DistinctSources(...)`. Each row contributes its highest-ranked eligible part. The file key only groups or rejects files after scoring. Choose authorized shelves and searchable columns before searching.
+
+If your file pipeline embeds [literal content](ADOPTION.md#literal-row-inputs), pass `literal_representation=pipeline.representation` to `reconcile_rows` or `row_worker` to index selected row text in the same store. Every row part uses its body, including the last. The closing filename rule applies only to files. Keep the existing selector and omit the keyword for the ordinary Palace convention.
 
 Python 3.12 and 3.13 are supported on macOS and Linux. Windows and other Python versions are unqualified. Keep original documents and try the update on a disposable copy first.
 
@@ -12,7 +14,7 @@ The CLI keeps its 25 commands, including `cleanup-status` and `drain-cleanup`. T
 
 ## Update and uninstall
 
-**Moving from 2.0.0 to 2.1.0 requires no shelf migration or reindex.** Install the package with its pinned Castle 1.1.0 dependency. Retain the same Python minor version. Existing Python calls, CLI defaults, storage, retry and permanent erasure rules stay the same. The [example](examples/message_history.py) uses only a temporary shelf.
+**Moving from 2.0 or 2.1 to 2.2.0 requires no shelf migration or reindex.** Install the package with its pinned Castle 1.1.0 dependency. Retain the same Python minor version. Existing Python calls, CLI defaults, storage, retry and permanent erasure rules stay the same. If you enable row indexing for the first time, allow pending rows to catch up. Providers can receive selected text and charge for this work. Compatible file vectors stay in place.
 
 **Moving from 1.x to 2.x requires a coordinated upgrade.** Existing shelf data, Python entry points and CLI defaults carry forward. Older clients can write to upgraded shelves without observing the new recovery records or preserving edited mirrors correctly.
 
@@ -24,6 +26,8 @@ The CLI keeps its 25 commands, including `cleanup-status` and `drain-cleanup`. T
 **Do not downgrade in place or edit a manifest.** The only supported rollback is to restore the entire closed pre-upgrade backup with the original software and Python minor version. Restoration loses all subsequent changes, including deletions. It can bring back excised content. Review the restored copy before making it available.
 
 ### Earlier changes
+
+Biblios 2.1.0 added [read-only SQL](ADOPTION.md#query-committed-rows-with-sql) to directory and bound shelves. Filter, join and summarize committed rows while search is offline. Page by insertion position across new arrivals. One query sees a single snapshot on one shelf and returns a complete, bounded result. The application controls which tables a reader can access. Every source column in those tables is available to that reader. The [example](examples/message_history.py) uses only a temporary shelf.
 
 **Moving from 1.0.1 to 1.0.2 requires no shelf migration or reindex.** Update the package and its dependencies together. Search defaults, configuration, the Python API and storage formats stay the same.
 

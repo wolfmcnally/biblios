@@ -4,7 +4,7 @@ When a message changes, search should stop quoting the old wording. The other me
 
 Biblios keeps files, live tables and a search index together in a directory called a **shelf**. Edit a row and read the correction immediately. Search hides the old text while it indexes the new version. Search several shelves together as a **stack**, or seal one for read-only use on another machine.
 
-**Before upgrading, close the shelf and make an independent backup.** Moving from 2.0.0 to 2.1.0 requires no migration or reindex. When upgrading from 1.x, update all clients together. Do not downgrade in place or edit a manifest. The only supported rollback restores the whole closed pre-upgrade backup with the original software and Python minor version. This loses subsequent changes and can bring back deleted data.
+**Before upgrading, close the shelf and make an independent backup.** Moving from 2.0 or 2.1 to 2.2.0 requires no migration or reindex. When upgrading from 1.x, update all clients together. Do not downgrade in place or edit a manifest. The only supported rollback restores the whole closed pre-upgrade backup with the original software and Python minor version. This loses subsequent changes and can bring back deleted data.
 
 Removal is permanent on every supported shelf. Deleting a row can erase an attached file in another folder when its last link disappears. Keep separate file entries for documents that must survive. Use the same Python minor version wherever you open the shelf.
 

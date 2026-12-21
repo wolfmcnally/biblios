@@ -230,15 +230,22 @@ def test_search_answers_while_the_index_lags(tmp_path: Path) -> None:
         assert found.hits and not found.indexing
 
 
-def test_replaced_entry_is_refused_until_its_new_chunks_are_indexed(tmp_path: Path) -> None:
+def test_replaced_entry_is_refused_until_its_new_chunks_are_indexed(
+    tmp_path: Path, monkeypatch
+) -> None:
     """Failure mode: stale chunks pass as current for a replaced source. (A served body is
     read in the retrieval's own snapshot, so no separate hydration read can vanish.)"""
+    from biblios import cleanup
+
     shelf, settings = make_shelf(tmp_path)
     embedder = HashEmbedder()
     with shelf:
         notes = shelf.add("notes.txt", NOTES.encode(), media_type="text/plain")
         shelf.reconcile(settings, embedder=embedder)
-        shelf.update("notes.txt", TIDE.encode())
+        # Keep the old candidate present until search has had to withhold it.
+        with monkeypatch.context() as hold:
+            hold.setattr(cleanup, "wake", lambda shelf: None)
+            shelf.update("notes.txt", TIDE.encode())
         failed = shelf.reconcile(settings, embedder=_FailsOn("Spring tides"))
         assert _outcomes(failed) == {notes.entry_id: "uncertain"}
         stale = shelf.search("fresnel lens kerosene", embedder=embedder, rerank=False)
@@ -248,6 +255,8 @@ def test_replaced_entry_is_refused_until_its_new_chunks_are_indexed(tmp_path: Pa
             and stale.indexing
         )
 
+        # Cleanup advances the namespace revision. Let the retry observe it.
+        shelf.drain_cleanup()
         shelf.reconcile(settings, embedder=embedder)
         fresh = shelf.search("spring tides new moon", embedder=embedder, rerank=False)
         assert fresh.hits[0].entry_id == notes.entry_id and not fresh.indexing

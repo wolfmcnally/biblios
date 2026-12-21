@@ -4,7 +4,7 @@ When a message changes, search should stop quoting the old wording. The other me
 
 Biblios keeps files, live tables and a search index together in a directory called a **shelf**. Edit a row and read the correction immediately. Search hides the old text while it indexes the new version. Search several shelves together as a **stack**, or seal one for read-only use on another machine. Terminal search includes files and indexed rows. Use the Python library to edit rows. See the [adoption guide](ADOPTION.md) for the API and recovery procedures. Applications protect their own files and control access. MCP is not included.
 
-**Back up the entire closed shelf before upgrading.** Moving from 2.0.0 to 2.1.0 requires no migration or reindex. When upgrading from 1.x, update all clients together. Rollback requires restoring the backup and can bring back deleted content. See the [upgrade guide](RELEASE.md#update-and-uninstall).
+**Back up the entire closed shelf before upgrading.** Moving from 2.0 or 2.1 to 2.2.0 requires no migration or reindex. When upgrading from 1.x, update all clients together. Rollback requires restoring the backup and can bring back deleted content. See the [upgrade guide](RELEASE.md#update-and-uninstall).
 
 **Removal is permanent on every supported shelf.** It erases the selected entry and its history, including edited mirrors and index records. It deletes stored bytes once no independent owner needs them. Replacing a file hides the old version immediately and queues erasure in batches.
 
@@ -22,12 +22,12 @@ uv sync --locked --managed-python
 uv run --locked --managed-python python -c "import biblios; print(biblios.__version__)"
 ```
 
-The 2.1.0 source package and wheel require Castle 1.1.0 and Conric, Drawbridge and Palace 1.0.1. The source lockfile records the exact commits and the third-party versions. Use the locked source installation above to reproduce that set. A wheel installation resolves compatible third-party versions at install time. Installation needs access to GitHub and the Python package index. No private account configuration or AI coding harness is required.
+The 2.2.0 source package and wheel require Castle 1.1.0 and Conric, Drawbridge and Palace 1.0.1. The source lockfile records the exact commits and the third-party versions. Use the locked source installation above to reproduce that set. A wheel installation resolves compatible third-party versions at install time. Installation needs access to GitHub and the Python package index. No private account configuration or AI coding harness is required.
 
-For a wheel installation, obtain `biblios-2.1.0-py3-none-any.whl` and `SHA256SUMS` from the same [release](https://github.com/wolfmcnally/biblios/releases). Put both files in a new directory. Compare the following result with the wheel’s line in `SHA256SUMS`. Install only if they match.
+For a wheel installation, obtain `biblios-2.2.0-py3-none-any.whl` and `SHA256SUMS` from the same [release](https://github.com/wolfmcnally/biblios/releases). Put both files in a new directory. Compare the following result with the wheel’s line in `SHA256SUMS`. Install only if they match.
 
 ```sh
-shasum -a 256 biblios-2.1.0-py3-none-any.whl
+shasum -a 256 biblios-2.2.0-py3-none-any.whl
 ```
 
 ```sh
@@ -35,7 +35,7 @@ uv venv --python 3.12 .venv
 ```
 
 ```sh
-uv pip install --python .venv/bin/python biblios-2.1.0-py3-none-any.whl
+uv pip install --python .venv/bin/python biblios-2.2.0-py3-none-any.whl
 ```
 
 After installing the wheel, use the executable in that environment.

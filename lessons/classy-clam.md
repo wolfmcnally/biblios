@@ -22,6 +22,9 @@ occurrences:
   ref: Cleanup scheduled between two indexing passes could strand the first generated
     mirror after an earlier source change. Forcing both orders distinguished a missing
     grant from an innocent extra discovery pass.
+- date: '2026-12-20'
+  ref: The retry proof read a correct hit after cleanup advanced the revision past
+    discovery. Run cleanup after checking the withheld candidate and before retrying.
 ---
 
 A scheduled cleanup can advance the storage epoch and discard the discovery watermark between two otherwise incremental passes. A full pass can then legitimately recheck a survivor without embedding it. Force the cutover on either side of the pass to distinguish rechecking from unintended provider work. Finish any pending replacement cleanup before measuring an unrelated incremental deletion. Keep the exact expected file list and embedding counts.

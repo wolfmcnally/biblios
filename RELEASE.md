@@ -1,10 +1,16 @@
-# Biblios 2.1.0 release preparation
+# Biblios 2.2.0 release notes
 
-Biblios 2.1.0 adds [read-only SQL](project/ADOPTION.md#query-committed-rows-with-sql) on live tables. Upgrading from 2.0.0 requires neither migration nor reindexing. **Close the shelf and save a separate complete backup before upgrading.** For an earlier version, follow the [coordinated upgrade and recovery instructions](project/RELEASE.md#update-and-uninstall).
+Biblios 2.2.0 lets applications [rank live rows alongside grouped files](project/ADOPTION.md#ask-for-one-result-per-source) on the same shelf. Upgrading from 2.0 or 2.1 requires no migration or reindex. **Close the shelf and save a separate complete backup before upgrading.** For an earlier version, follow the [coordinated upgrade and recovery instructions](project/RELEASE.md#update-and-uninstall).
 
 ## Intended artifacts
 
-The planned v2.1.0 artifacts are `biblios-2.1.0-py3-none-any.whl`, `biblios-2.1.0.tar.gz` and `SHA256SUMS`. Both packages declare the same Git dependencies. Git and uv fetch public prerequisites. Use Python 3.12 or 3.13 on macOS or Linux. The managed checkout uses Python 3.12. Windows is unqualified. See [installation](project/README.md). The release includes no PyPI upload, hosted documentation, model weights, OCR executable, private configuration or user corpus.
+The v2.2.0 artifacts are `biblios-2.2.0-py3-none-any.whl`, `biblios-2.2.0.tar.gz` and `SHA256SUMS`. Both packages declare the same Git dependencies. Git and uv fetch public prerequisites. Use Python 3.12 or 3.13 on macOS or Linux. The managed checkout uses Python 3.12. Windows is unqualified. See [installation](project/README.md). The release includes no PyPI upload, hosted documentation, model weights, OCR executable, private configuration or user corpus.
+
+## Changes in 2.2.0
+
+- Combine `include_rows=True` and `distinct=DistinctSources(...)` on a bound shelf or stack. One ranking pass keeps the best eligible part of each row alongside the chosen file sources. The file key applies only to files and runs after scoring. Choose authorized shelves and searchable columns before searching.
+- If your file pipeline embeds content as [literal bodies](project/ADOPTION.md#literal-row-inputs), supply `literal_representation=pipeline.representation` to `reconcile_rows` or `row_worker`. Biblios checks the declared representation and embeds every row part without a filename or path. Existing file vectors stay in place. Omit this option for the ordinary Palace convention.
+- Direct reads and SQL see committed edits immediately. Search withholds the previous row while indexing catches up. Check table progress separately from file progress. Python search still defaults to files. CLI defaults, storage, retry and permanent removal behavior are unchanged.
 
 ## Changes in 2.1.0
 
@@ -194,7 +200,7 @@ The package source allowlist includes the library, tests, examples, metadata, lo
 
 Release qualification inspects the actual wheel/source archive, installs each into an isolated environment outside the checkout, verifies dependency sources and installed package origin, and exercises synthetic library/CLI behavior. The repository's changed-path selection and final bare full gate bind the final release source. Their exact results and artifact digests belong to the release receipt and GitHub release notes; historical development runs are preserved separately.
 
-The release comparison measures source commit latency, background work and permanent removal separately on synthetic shelves with local providers. Acknowledged writes depend on the [storage contract](project/ADOPTION.md#storage-and-release-limits). Process exits and simulated I/O failures cannot qualify a production mount, controller or power supply. Prior disclosures, caller-owned copies, device remnants and backups remain outside managed disposal. The configured per-file limit is tested with small synthetic fixtures. The release makes no claim about 100 MiB workloads, live model latency or peak memory.
+The 2.0.0 release comparison measured source commit latency, background work and permanent removal separately on synthetic shelves with local providers. Acknowledged writes depend on the [storage contract](project/ADOPTION.md#storage-and-release-limits). Process exits and simulated I/O failures cannot qualify a production mount, controller or power supply. Prior disclosures, caller-owned copies, device remnants and backups remain outside managed disposal. The configured per-file limit is tested with small synthetic fixtures. The release makes no claim about 100 MiB workloads, live model latency or peak memory.
 
 The known pinned mdBook/admonish version warning remains separate from successful generated-link, asset, anchor, search and print checks. The 0.2.1 and 0.2.2 guide edits were version, responsiveness and dependency wording only; the 0.3.0 guide edits describe user-owned mirrors, the `grant` command and the new reconcile options, and no new manual browser inspection is claimed for them. Human CLI/library usability judgments remain open.
 
